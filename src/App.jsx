@@ -4,6 +4,22 @@ import { db } from './firebase';
 import { collection, doc, onSnapshot, setDoc, deleteDoc, getDocs, updateDoc } from 'firebase/firestore';
 import { aiService, DEFAULT_AI_MODEL, sanitizeModelId, parseAiJsonArray, normalizeExtractedQuestions } from './services/aiService';
 import PwaInstallPrompt from './components/PwaInstallPrompt';
+import QrScannerModal, { StudentQrImage } from './components/QrScannerModal';
+import StudentCardsManager from './components/StudentCardsManager';
+import {
+    extractBooleanStatements,
+    prepareShuffledExamQuestions,
+    evaluateQuestionAnswer,
+    analyzeStudentResult
+} from './utils/examEngine';
+import {
+    decodeStudentQrLoginPayload,
+    downloadSingleStudentCardPdf,
+    downloadSingleStudentAnalysisPdf,
+    downloadSingleStudentAnalysisExcel,
+    downloadCollectiveAnalysisExcel,
+    downloadCollectiveAnalysisPdf
+} from './utils/qrAndExportService';
 import {
     Clock, User, Key, ChevronLeft, ChevronRight, CheckCircle, LogOut,
     LayoutDashboard, Lock, Eye, EyeOff, BadgeCheck, CheckSquare,
@@ -15,7 +31,7 @@ import {
     FileSpreadsheet, BrainCircuit, Play, ChevronDown, ChevronUp, FileUp,
     FileBox, FileText as FileWord, Wand2, ImagePlus, FileCheck, Table,
     Target, Activity, Award, TrendingUp, PieChart, Zap, Database,
-    Shield, Building, ToggleLeft, ToggleRight, Copy, Smartphone
+    Shield, Building, ToggleLeft, ToggleRight, Copy, Smartphone, QrCode, Timer
 } from 'lucide-react';
 
 const EQUEST_LOGO = "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhkZZ6nl3Pq7mFou917u9D1yJnyd4AmsDSQI4VyCjaktVQOk6Yj0teuLBiiyBeiyyKhhbBRC5SJW9Ml6QZZ5vlH-ZlR1lrrKO6auMpiFZrs_DC-VINjninMxAh57pj7yVza53Z2qgyUKiGw8RWviLJ8_Cvl_DamdXJG_OVk_CYc8iwVa4BReULUElQxinWK/s16000/logo%20e-quest.png";
@@ -679,14 +695,20 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                                     <p className="text-[11px] font-bold bg-black text-white text-center py-1 mb-2.5 uppercase tracking-wide">
                                         {data.printForm?.activityName || 'KARTU PESERTA UJIAN CBT'}
                                     </p>
-                                    <table className="w-full text-xs font-bold">
-                                        <tbody>
-                                            <tr><td className="py-1 w-28">Nama Peserta</td><td>: {s.name}</td></tr>
-                                            <tr><td className="py-1">Kelas</td><td>: {s.class}</td></tr>
-                                            <tr><td className="py-1">Username (NISN)</td><td>: <span className="font-black text-sm font-mono">{s.nisn || s.nis}</span></td></tr>
-                                            <tr><td className="py-1">Password</td><td>: <span className="font-black text-sm font-mono">{s.password}</span></td></tr>
-                                        </tbody>
-                                    </table>
+                                    <div className="flex items-center justify-between gap-3">
+                                        <table className="flex-1 text-xs font-bold">
+                                            <tbody>
+                                                <tr><td className="py-1 w-24">Nama Peserta</td><td>: {s.name}</td></tr>
+                                                <tr><td className="py-1">Kelas</td><td>: {s.class}</td></tr>
+                                                <tr><td className="py-1">NISN</td><td>: <span className="font-black text-sm font-mono">{s.nisn || s.nis}</span></td></tr>
+                                                <tr><td className="py-1">Password</td><td>: <span className="font-black text-sm font-mono">{s.password}</span></td></tr>
+                                            </tbody>
+                                        </table>
+                                        <div className="shrink-0 border border-black rounded p-1.5 text-center bg-white">
+                                            <StudentQrImage student={s} schoolId={schoolData?.id || ''} className="w-20 h-20" />
+                                            <span className="block text-[8px] font-sans font-extrabold uppercase tracking-wider mt-0.5">Scan QR Login</span>
+                                        </div>
+                                    </div>
                                 </div>
                             ))}
                         </div>
@@ -816,12 +838,14 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                     <table className="w-full border-collapse border border-black text-sm text-left">
                         <thead>
                             <tr className="bg-slate-100">
-                                <th className="border border-black p-2 text-center w-12">Rank</th>
-                                <th className="border border-black p-2 text-center w-32">NISN</th>
+                                <th className="border border-black p-2 text-center w-10">Rank</th>
+                                <th className="border border-black p-2 text-center w-28">NISN</th>
                                 <th className="border border-black p-2">Nama Peserta</th>
                                 <th className="border border-black p-2 text-center">Kelas</th>
                                 <th className="border border-black p-2 text-center">Mata Pelajaran</th>
-                                <th className="border border-black p-2 text-center w-20">Nilai</th>
+                                <th className="border border-black p-2 text-center w-16">Benar</th>
+                                <th className="border border-black p-2 text-center w-16">Salah</th>
+                                <th className="border border-black p-2 text-center w-16">Nilai</th>
                                 <th className="border border-black p-2 text-center w-24">Status</th>
                             </tr>
                         </thead>
@@ -833,12 +857,14 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                                     <td className="border border-black p-2 font-semibold">{r.studentName}</td>
                                     <td className="border border-black p-2 text-center">{r.class}</td>
                                     <td className="border border-black p-2 text-center">{r.subject}</td>
+                                    <td className="border border-black p-2 text-center font-bold">{r._correctCount ?? '-'}</td>
+                                    <td className="border border-black p-2 text-center font-bold">{r._wrongCount ?? '-'}</td>
                                     <td className="border border-black p-2 text-center font-bold">{Number(r.score || 0).toFixed(0)}</td>
                                     <td className="border border-black p-2 text-center font-bold">{Number(r.score || 0) >= 75 ? 'LULUS' : 'REMEDIAL'}</td>
                                 </tr>
                             ))}
                             {(!data.results || data.results.length === 0) && (
-                                <tr><td colSpan="7" className="border border-black p-4 text-center">Belum ada data nilai ujian pada filter ini.</td></tr>
+                                <tr><td colSpan="9" className="border border-black p-4 text-center">Belum ada data nilai ujian pada filter ini.</td></tr>
                             )}
                         </tbody>
                     </table>
@@ -979,10 +1005,12 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [currentExamSubject, setCurrentExamSubject] = useState(null);
     const [examAnswers, setExamAnswers] = useState({});
     const [currentQIndex, setCurrentQIndex] = useState(0);
-    const [examTimeLeft, setExamTimeLeft] = useState(7200);
+    const [examTimeLeft, setExamTimeLeft] = useState(5400);
     const [shuffledExamQuestions, setShuffledExamQuestions] = useState([]);
+    const [qrScannerOpen, setQrScannerOpen] = useState(false);
+    const examFinishHandlerRef = useRef(null);
 
-    const [examBlueprint, setExamBlueprint] = useState({ subjectId: '', total: 25, lots: 20, mots: 50, hots: 30, semester: 'Ganjil', academicYear: '2025/2026' });
+    const [examBlueprint, setExamBlueprint] = useState({ subjectId: '', total: 25, durationMinutes: 90, lots: 20, mots: 50, hots: 30, semester: 'Ganjil', academicYear: '2026/2027' });
 
     const [teacherSearch, setTeacherSearch] = useState('');
     const [teacherTypeFilter, setTeacherTypeFilter] = useState('all');
@@ -1315,7 +1343,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         if (role === 'student' && studentStep === 'exam' && currentExamSubject) {
             const stillActive = activeExams.find(e => e.subjectId === currentExamSubject.id);
             if (!stillActive) {
-                handleStudentFinish(examAnswers);
+                if (examFinishHandlerRef.current) examFinishHandlerRef.current(examAnswers);
                 showToast("Sesi ujian telah diakhiri oleh Pengawas!", "error");
             }
         }
@@ -1328,7 +1356,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 setExamTimeLeft(prev => {
                     if (prev <= 1) {
                         clearInterval(timer);
-                        handleStudentFinish(examAnswers);
+                        if (examFinishHandlerRef.current) examFinishHandlerRef.current(examAnswers);
                         showToast("Waktu habis! Ujian otomatis diakhiri.", "error");
                         return 0;
                     }
@@ -1421,16 +1449,12 @@ export default function App({ defaultLogin = 'student', onBack }) {
             }
 
             if (item && qType === 'boolean') {
-                if (isLegacySingleBoolean(item)) {
-                    setQuestionBooleanRows([{ text: String(item.text || ''), answer: String(item.correct) === '1' ? 'S' : 'B' }]);
-                } else {
-                    const corrParts = String(item.correct || '').split(',').map(s => s.trim().toUpperCase());
-                    const rows = (Array.isArray(item.options) ? item.options : []).map((st, idx) => ({
-                        text: String(st || ''),
-                        answer: corrParts[idx] === 'S' ? 'S' : 'B'
-                    }));
-                    setQuestionBooleanRows(rows.length > 0 ? rows : [{ text: '', answer: 'B' }, { text: '', answer: 'S' }]);
-                }
+                const { statements } = extractBooleanStatements(item);
+                setQuestionBooleanRows(
+                    statements.length > 0
+                        ? statements.map(st => ({ text: st.text, answer: st.expected }))
+                        : [{ text: '', answer: 'B' }, { text: '', answer: 'S' }]
+                );
             } else {
                 setQuestionBooleanRows([
                     { text: '', answer: 'B' },
@@ -1896,6 +1920,61 @@ export default function App({ defaultLogin = 'student', onBack }) {
         }
     };
 
+    const handleQrLoginScanned = (rawScannedText) => {
+        const decoded = decodeStudentQrLoginPayload(rawScannedText);
+        if (!decoded || !decoded.nisn) {
+            showToast("QR Code tidak dikenali sebagai Kartu Peserta e-Quest!", "error");
+            return false;
+        }
+        const listStudents = Array.isArray(students) ? students : [];
+        const listSchools = Array.isArray(schools) ? schools : [];
+        const matchedStudent = listStudents.find((st) => {
+            const stNisn = String(st.nisn || st.nis || '').trim();
+            const stPass = String(st.password || '').trim();
+            const matchCred = stNisn === decoded.nisn && stPass !== '' && stPass === decoded.password;
+            if (!matchCred) return false;
+            if (decoded.schoolId && st.schoolId) {
+                return st.schoolId === decoded.schoolId;
+            }
+            return true;
+        });
+
+        if (!matchedStudent) {
+            showToast("Data akun pada QR Code tidak cocok atau kata sandi telah diubah!", "error");
+            return false;
+        }
+
+        const studentSchoolId = matchedStudent.schoolId || masterSchoolId;
+        const sSchool = listSchools.find(sc => sc.id === studentSchoolId);
+        if (sSchool && sSchool.status !== 'active') {
+            showToast("Akses ujian sekolah Anda sedang dinonaktifkan oleh Administrator Pusat.", "error");
+            return false;
+        }
+
+        setQrScannerOpen(false);
+        setCurrentUser(matchedStudent);
+        setSelectedSchoolId(studentSchoolId);
+        setRole('student');
+        setStudentStep('token');
+        showToast(`Login QR Berhasil! Selamat datang, ${matchedStudent.name}.`, "success");
+        return true;
+    };
+
+    // Auto-Login jika siswa melakukan Scan QR langsung dari aplikasi Kamera HP (membuka URL ?eq_qr=...)
+    useEffect(() => {
+        if (role || !Array.isArray(students) || students.length === 0) return;
+        const params = new URLSearchParams(window.location.search);
+        const qrParam = params.get('eq_qr');
+        if (qrParam) {
+            const ok = handleQrLoginScanned(window.location.href);
+            if (ok) {
+                params.delete('eq_qr');
+                const cleanUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '');
+                window.history.replaceState({}, document.title, cleanUrl);
+            }
+        }
+    }, [students, schools, role]);
+
     const handleTokenSubmit = (e) => {
         e.preventDefault();
         const inputToken = e.target.token.value.toUpperCase();
@@ -1914,96 +1993,66 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
             const examSem = exam.semester || activeSemester;
             const examYr = exam.academicYear || activeAcademicYear;
+            const durationMins = Math.max(1, parseInt(exam.durationMinutes || exam.blueprint?.durationMinutes) || 90);
 
             const alreadyTaken = results.find(r => r.studentName === currentUser.name && r.subject === subjectObj.name && r.token === exam.token);
             if (alreadyTaken) {
                 setStudentScore(alreadyTaken.score);
-                setCurrentExamSubject({ ...subjectObj, token: exam.token, blueprint: exam.blueprint, semester: examSem, academicYear: examYr });
+                setCurrentExamSubject({ ...subjectObj, token: exam.token, blueprint: exam.blueprint, durationMinutes: durationMins, semester: examSem, academicYear: examYr });
                 setStudentStep('result');
                 showToast("Anda sudah menyelesaikan sesi ujian ini.", "success");
                 return;
             }
 
-            setCurrentExamSubject({ ...subjectObj, token: exam.token, blueprint: exam.blueprint, semester: examSem, academicYear: examYr }); setExamAnswers({}); setCurrentQIndex(0); setExamTimeLeft(7200); showToast("Token Valid! Memverifikasi Soal...", "success"); setStudentStep('biodata');
+            setCurrentExamSubject({
+                ...subjectObj,
+                token: exam.token,
+                blueprint: exam.blueprint,
+                durationMinutes: durationMins,
+                semester: examSem,
+                academicYear: examYr
+            });
+            setExamAnswers({});
+            setCurrentQIndex(0);
+            setExamTimeLeft(durationMins * 60);
+            showToast(`Token Valid! Durasi ujian: ${durationMins} menit.`, "success");
+            setStudentStep('biodata');
         } else { showToast("Token tidak ditemukan / tidak aktif!", "error"); }
     };
 
     const handleStudentFinish = (answers) => {
         const examSem = currentExamSubject?.semester || activeSemester;
         const examYr = currentExamSubject?.academicYear || activeAcademicYear;
-        const examQuestions = shuffledExamQuestions.length > 0 ? shuffledExamQuestions : getMyQuestions().filter(q => q.subjectId === currentExamSubject.id && ((q.semester || activeSemester).toLowerCase() === examSem.toLowerCase()));
-        let earned = 0; let max = 0;
+        const examQuestions = shuffledExamQuestions.length > 0
+            ? shuffledExamQuestions
+            : getMyQuestions().filter(q => q.subjectId === currentExamSubject?.id && ((q.semester || activeSemester).toLowerCase() === examSem.toLowerCase()));
 
+        let earned = 0;
+        let max = 0;
         let earnedScores = {};
         let rawAnswersMap = {};
 
         examQuestions.forEach((q, i) => {
-            const weight = Number(q.weight) || 10;
-            max += weight;
-            let earnedThisQ = 0;
-            const qTypeLower = String(q.type || '').toLowerCase().trim();
-            if (qTypeLower === 'single' && String(answers[i]) === String(q.correct)) {
-                earnedThisQ = weight;
-            } else if (qTypeLower === 'multiple') {
-                const ansArr = String(answers[i] || "").split(',').filter(Boolean).sort();
-                const corrArr = String(q.correct).split(',').filter(Boolean).sort();
-                if (JSON.stringify(ansArr) === JSON.stringify(corrArr)) earnedThisQ = weight;
-            } else if (qTypeLower === 'boolean') {
-                if (isLegacySingleBoolean(q)) {
-                    if (String(answers[i]) === String(q.correct)) earnedThisQ = weight;
-                } else {
-                    try {
-                        const studentMap = JSON.parse(answers[i] || "{}");
-                        const stmts = Array.isArray(q.options) ? q.options : [];
-                        const corrArr = String(q.correct || "").split(',').map(s => s.trim().toUpperCase());
-                        let matchedCount = 0;
-                        stmts.forEach((stmt, sIdx) => {
-                            const stmtKey = String(stmt || '').trim() || String(sIdx);
-                            const expected = corrArr[sIdx] === 'S' ? 'S' : 'B';
-                            const actual = studentMap[stmtKey] ?? studentMap[String(sIdx)];
-                            if (actual === expected) matchedCount++;
-                        });
-                        if (stmts.length > 0) {
-                            earnedThisQ = Math.round(((matchedCount / stmts.length) * weight) * 100) / 100;
-                        }
-                    } catch (e) { }
-                }
-            } else if (qTypeLower === 'matching') {
-                try {
-                    const studentPairs = JSON.parse(answers[i] || "{}");
-                    const correctPairs = String(q.correct).split('\n').filter(Boolean).map(line => line.split('|').map(s => s.trim())).filter(p => p[0] && p[1]);
-                    let matchedCount = 0;
-                    for (let pair of correctPairs) {
-                        if (studentPairs[pair[0]] === pair[1]) {
-                            matchedCount++;
-                        }
-                    }
-                    if (correctPairs.length > 0) {
-                        earnedThisQ = Math.round(((matchedCount / correctPairs.length) * weight) * 100) / 100;
-                    }
-                } catch (e) { }
-            } else if ((qTypeLower === 'short' || qTypeLower === 'essay') && answers[i] !== undefined && answers[i] !== null) {
-                const studentText = String(answers[i]).toLowerCase().trim();
-                const validKeys = String(q.correct || '').split(',').map(k => k.toLowerCase().trim()).filter(Boolean);
-                if (studentText && (validKeys.includes(studentText) || studentText === String(q.correct || '').toLowerCase().trim())) {
-                    earnedThisQ = weight;
-                }
-            }
-            earned += earnedThisQ;
-            earnedScores[q.id] = earnedThisQ;
-            rawAnswersMap[q.id] = answers[i] !== undefined ? answers[i] : null;
+            const evalRes = evaluateQuestionAnswer(q, answers?.[i]);
+            max += evalRes.weight;
+            earned += evalRes.earned;
+            earnedScores[q.id] = evalRes.earned;
+            rawAnswersMap[q.id] = answers?.[i] !== undefined ? answers[i] : null;
         });
 
-        const currentToken = activeExams.find(ex => ex.subjectId === currentExamSubject.id)?.token || '';
-        const finalScore = max > 0 ? (earned / max) * 100 : 0;
+        earned = Math.round(earned * 100) / 100;
+        const currentToken = currentExamSubject?.token || activeExams.find(ex => ex.subjectId === currentExamSubject?.id)?.token || '';
+        const finalScore = max > 0 ? Math.round(((earned / max) * 100) * 100) / 100 : 0;
         setStudentScore(finalScore);
         setResults(prev => {
             const next = [...prev, {
                 id: Date.now(),
                 studentId: currentUser.id,
+                nisn: currentUser.nisn || currentUser.nis || '',
                 studentName: currentUser.name,
                 class: currentUser.class,
                 subject: currentExamSubject.name,
+                subjectId: currentExamSubject.id,
                 token: currentToken,
                 score: finalScore,
                 semester: examSem,
@@ -2012,6 +2061,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 earnedTotal: earned,
                 earnedScores,
                 rawAnswersMap,
+                questionIds: examQuestions.map(q => q.id),
                 schoolId: currentUser.schoolId || currentExamSubject.schoolId || masterSchoolId,
                 submittedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             }];
@@ -2026,6 +2076,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         });
         showToast("Ujian Selesai. Hasil terkirim ke server!", "success");
     };
+    examFinishHandlerRef.current = handleStudentFinish;
 
     const handleResetUserPassword = (userType, id, name) => {
         const newPass = window.prompt(`[Super Admin Reset Kredensial]\nReset kata sandi untuk akun:\n"${name}"\n\nKetik kata sandi baru (default: 123):`, '123');
@@ -2404,13 +2455,14 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
                 Object.keys(d).forEach(k => {
                     if (k.startsWith('score_')) {
-                        const qid = parseInt(k.replace('score_', ''));
-                        newEarnedScores[qid] = parseInt(d[k]) || 0;
+                        const qid = k.replace('score_', '');
+                        const numKey = !isNaN(Number(qid)) ? Number(qid) : qid;
+                        newEarnedScores[numKey] = Math.round((parseFloat(d[k]) || 0) * 100) / 100;
                     }
                 });
 
-                newEarnedTotal = Object.values(newEarnedScores).reduce((a, b) => a + b, 0);
-                const newScore = studentResult.totalWeight > 0 ? (newEarnedTotal / studentResult.totalWeight) * 100 : 0;
+                newEarnedTotal = Math.round(Object.values(newEarnedScores).reduce((a, b) => a + Number(b || 0), 0) * 100) / 100;
+                const newScore = studentResult.totalWeight > 0 ? Math.round(((newEarnedTotal / studentResult.totalWeight) * 100) * 100) / 100 : 0;
 
                 setResults(p => {
                     const next = p.map(r => r.id === studentResult.id ? { ...r, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true } : r);
@@ -2469,6 +2521,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         const totalPct = parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots);
         if (totalPct !== 100) return showToast("Total Proporsi Kognitif harus 100%!", "error");
 
+        const durationMins = Math.max(5, parseInt(examBlueprint.durationMinutes) || 90);
         const newToken = Math.random().toString(36).substring(2, 8).toUpperCase();
         const sem = examBlueprint.semester || activeSemester;
         const yr = examBlueprint.academicYear || activeAcademicYear;
@@ -2476,7 +2529,8 @@ export default function App({ defaultLogin = 'student', onBack }) {
             const next = [...prev, {
                 token: newToken,
                 subjectId: parseInt(examBlueprint.subjectId),
-                blueprint: examBlueprint,
+                durationMinutes: durationMins,
+                blueprint: { ...examBlueprint, durationMinutes: durationMins },
                 semester: sem,
                 academicYear: yr,
                 schoolId: getActiveSchoolId()
@@ -2484,8 +2538,8 @@ export default function App({ defaultLogin = 'student', onBack }) {
             updateGlobalState({ activeExams: next });
             return next;
         });
-        setExamBlueprint({ subjectId: '', total: 25, lots: 20, mots: 50, hots: 30, semester: activeSemester, academicYear: activeAcademicYear });
-        showToast(`Blueprint Ujian diaktifkan! Token: ${newToken} (Semester ${sem})`);
+        setExamBlueprint({ subjectId: '', total: 25, durationMinutes: durationMins, lots: 20, mots: 50, hots: 30, semester: activeSemester, academicYear: activeAcademicYear });
+        showToast(`Ujian diaktifkan! Token: ${newToken} • Durasi: ${durationMins} Menit`);
     };
 
     const stopExam = (token) => {
@@ -2702,6 +2756,27 @@ Perhatian:
         selesai: monitoringData.filter(s => s.status === 'SELESAI').length
     };
 
+    const getQuestionsForResultItem = (resObj) => {
+        if (!resObj) return [];
+        const mySubs = getMySubjects();
+        const myQs = getMyQuestions();
+        if (resObj.subjectId) {
+            const byId = myQs.filter(q => String(q.subjectId) === String(resObj.subjectId));
+            if (byId.length > 0) return byId;
+        }
+        const matchedSub = mySubs.find(s => s.name === resObj.subject && (!resObj.class || s.class === resObj.class))
+            || mySubs.find(s => s.name === resObj.subject);
+        return matchedSub ? myQs.filter(q => q.subjectId === matchedSub.id) : [];
+    };
+
+    const getQuestionsForSubjectAndClass = (subjectName, className) => {
+        const mySubs = getMySubjects();
+        const myQs = getMyQuestions();
+        const matchedSub = mySubs.find(s => s.name === subjectName && (!className || s.class === className))
+            || mySubs.find(s => s.name === subjectName);
+        return matchedSub ? myQs.filter(q => q.subjectId === matchedSub.id) : [];
+    };
+
     const handlePrintResults = () => {
         const activeSc = getActiveSchool();
         const mySubjects = getMySubjects();
@@ -2710,11 +2785,22 @@ Perhatian:
             ? currentUser.name
             : (matchedSub ? (getMyTeachers().find(t => t.id === matchedSub.teacherId)?.name || activeSc.adminName) : activeSc.adminName);
 
+        const enrichedResults = [...filteredResultsList]
+            .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+            .map(r => {
+                const an = analyzeStudentResult(r, getQuestionsForResultItem(r));
+                return {
+                    ...r,
+                    _correctCount: an.correctCount,
+                    _wrongCount: an.wrongCount
+                };
+            });
+
         setPrintData({
             type: 'results',
             subjectName: analysisFilterSubject || 'Semua Mata Pelajaran',
             className: analysisFilterClass || 'Semua Kelas',
-            results: [...filteredResultsList].sort((a, b) => Number(b.score || 0) - Number(a.score || 0)),
+            results: enrichedResults,
             students: getMyStudents(),
             teacherName: teacherName || 'Guru Pengampu',
             date: new Date().toISOString()
@@ -3291,8 +3377,26 @@ Aturan Penting:
                 {/* Forms */}
                 {loginTab === 'student' ? (
                     <div>
-                        <div className="mb-5">
+                        <div className="mb-4">
                             <PwaInstallPrompt variant="card" />
+                        </div>
+
+                        {/* TOMBOL CEPAT SCAN QR CODE KARTU PESERTA */}
+                        <button
+                            type="button"
+                            onClick={() => setQrScannerOpen(true)}
+                            className="w-full mb-5 py-3 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-extrabold text-xs sm:text-sm shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2.5 transition-all cursor-pointer active:scale-95"
+                        >
+                            <QrCode size={18} />
+                            <span>Scan QR Kartu Peserta (Login Otomatis)</span>
+                        </button>
+
+                        <div className="relative flex items-center justify-center mb-4">
+                            <div className="border-t border-slate-200 w-full"></div>
+                            <span className="bg-white px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                                atau masuk dengan NISN
+                            </span>
+                            <div className="border-t border-slate-200 w-full"></div>
                         </div>
 
                         <form onSubmit={handleStudentLogin} className="space-y-4">
@@ -3458,6 +3562,12 @@ Aturan Penting:
                 )}
             </motion.div>
 
+            <QrScannerModal
+                isOpen={qrScannerOpen}
+                onClose={() => setQrScannerOpen(false)}
+                onScanSuccess={handleQrLoginScanned}
+            />
+
             <div className="w-full text-center mt-8 text-[11px] font-semibold text-slate-400 z-10">
                 e-Quest MfyTech CBT Platform &copy; {new Date().getFullYear()} • Solusi Terpadu Lintas Satuan Pendidikan
             </div>
@@ -3499,7 +3609,7 @@ Aturan Penting:
                         </form>
                     </div>
                 ) : studentStep === 'biodata' ? (
-                    <div className="min-h-screen flex items-center justify-center p-6"><div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden border border-slate-100"><div className="bg-indigo-600 p-6 text-white flex justify-between items-center"><div><h1 className="text-lg font-bold">Konfirmasi Data</h1><p className="text-indigo-200 text-xs mt-1">{currentActiveSchool?.name || 'Cek data sebelum ujian'}</p></div><User className="w-10 h-10 bg-indigo-500/50 p-2 rounded-xl" /></div><div className="p-6 space-y-6"><div className="bg-slate-50 rounded-xl p-5 space-y-3 border border-slate-100"><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Nama</span><span className="font-bold text-slate-800">{currentUser.name}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">NISN</span><span className="font-bold font-mono text-indigo-600">{currentUser.nisn || currentUser.nis}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Kelas</span><span className="font-bold text-slate-800">{currentUser.class}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Ujian Aktif</span><span className="font-bold text-indigo-600">{currentExamSubject?.name}</span></div><div className="flex justify-between"><span className="text-slate-500 text-sm">Semester Ujian</span><span className="font-bold text-purple-700">Semester {activeExamSemester} ({activeExamYear})</span></div></div><button onClick={() => {
+                    <div className="min-h-screen flex items-center justify-center p-6"><div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden border border-slate-100"><div className="bg-indigo-600 p-6 text-white flex justify-between items-center"><div><h1 className="text-lg font-bold">Konfirmasi Data</h1><p className="text-indigo-200 text-xs mt-1">{currentActiveSchool?.name || 'Cek data sebelum ujian'}</p></div><User className="w-10 h-10 bg-indigo-500/50 p-2 rounded-xl" /></div><div className="p-6 space-y-6"><div className="bg-slate-50 rounded-xl p-5 space-y-3 border border-slate-100"><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Nama</span><span className="font-bold text-slate-800">{currentUser.name}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">NISN</span><span className="font-bold font-mono text-indigo-600">{currentUser.nisn || currentUser.nis}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Kelas</span><span className="font-bold text-slate-800">{currentUser.class}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Ujian Aktif</span><span className="font-bold text-indigo-600">{currentExamSubject?.name}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Waktu Ujian</span><span className="font-bold text-rose-600 flex items-center gap-1"><Timer size={14} /> {currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes || 90} Menit</span></div><div className="flex justify-between"><span className="text-slate-500 text-sm">Semester Ujian</span><span className="font-bold text-purple-700">Semester {activeExamSemester} ({activeExamYear})</span></div></div><button onClick={() => {
                         const targetSemester = activeExamSemester.toLowerCase();
                         const baseQ = getMyQuestions().filter(q => {
                             const matchSubject = q.subjectId === currentExamSubject?.id;
@@ -3533,46 +3643,13 @@ Aturan Penting:
                             finalQuestions = picked;
                         }
 
-                        const shuffled = finalQuestions.map(q => {
-                            const qTypeLower = String(q.type || '').toLowerCase().trim();
-                            if (qTypeLower === 'single' || qTypeLower === 'multiple') {
-                                const optsWithOrig = (q.options || []).map((text, idx) => ({ text: String(text || ""), origIndex: idx })).filter(o => o.text.trim() !== "");
-                                optsWithOrig.sort(() => Math.random() - 0.5);
-                                const newOptions = optsWithOrig.map(o => o.text);
-                                let newCorrect = q.correct;
-                                if (qTypeLower === 'single') {
-                                    newCorrect = String(optsWithOrig.findIndex(o => o.origIndex === parseInt(q.correct)));
-                                } else if (qTypeLower === 'multiple') {
-                                    const cInts = String(q.correct).split(',').map(Number);
-                                    newCorrect = cInts.map(c => optsWithOrig.findIndex(o => o.origIndex === c)).filter(i => i !== -1).join(',');
-                                }
-                                return { ...q, options: newOptions, correct: newCorrect };
-                            } else if (qTypeLower === 'boolean') {
-                                if (isLegacySingleBoolean(q)) {
-                                    return { ...q, options: ['Benar', 'Salah'] };
-                                }
-                                const corrArr = String(q.correct || '').split(',').map(s => s.trim().toUpperCase());
-                                const zipped = (q.options || [])
-                                    .map((text, idx) => ({ text: String(text || '').trim(), ans: corrArr[idx] === 'S' ? 'S' : 'B' }))
-                                    .filter(item => item.text !== '');
-                                zipped.sort(() => Math.random() - 0.5);
-                                return {
-                                    ...q,
-                                    options: zipped.map(z => z.text),
-                                    correct: zipped.map(z => z.ans).join(',')
-                                };
-                            } else if (qTypeLower === 'matching') {
-                                const pairs = String(q.correct).split('\n').filter(Boolean).map(line => line.split('|').map(s => s.trim())).filter(p => p[0] && p[1]);
-                                const leftItems = pairs.map(p => p[0]).sort(() => Math.random() - 0.5);
-                                const rightItems = [...new Set(pairs.map(p => p[1]))].sort(() => Math.random() - 0.5);
-                                return { ...q, leftItems, options: rightItems };
-                            }
-                            return q;
-                        }).sort(() => Math.random() - 0.5);
+                        const shuffled = prepareShuffledExamQuestions(finalQuestions);
+                        const durationSeconds = Math.max(1, parseInt(currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes) || 90) * 60;
                         setShuffledExamQuestions(shuffled);
+                        setExamTimeLeft(durationSeconds);
                         setStudentStep('exam');
                         setLiveStatus(prev => { const newStatus = { ...prev, [currentUser.id]: { status: 'Mengerjakan', cheat: false, time: Date.now() } }; updateGlobalState({ liveStatus: newStatus }); return newStatus; });
-                    }} className="w-full bg-indigo-600 text-white py-3 rounded-xl font-semibold hover:bg-indigo-700 shadow-sm">MULAI KERJAKAN</button></div></div></div>
+                    }} className="w-full bg-indigo-600 text-white py-3 rounded-xl font-semibold hover:bg-indigo-700 shadow-sm cursor-pointer">MULAI KERJAKAN</button></div></div></div>
                 ) : studentStep === 'exam' ? (
                     <div className="h-screen flex flex-col bg-slate-50 font-sans overflow-hidden select-none no-scrollbar">
                         <div className="bg-white px-6 py-4 flex justify-between items-center shadow-sm z-20 shrink-0 border-b border-slate-200">
@@ -3659,17 +3736,25 @@ Aturan Penting:
                                                 })()}
 
                                                 {stdQuestions[currentQIndex].image && <img src={stdQuestions[currentQIndex].image} alt="Ilustrasi" className="max-h-64 object-contain rounded-xl mb-6 border border-slate-200 mx-auto" />}
-                                                <p className="text-slate-800 text-base font-medium mb-8 leading-relaxed whitespace-pre-wrap">{stdQuestions[currentQIndex].text}</p>
+                                                <p className="text-slate-800 text-base font-medium mb-8 leading-relaxed whitespace-pre-wrap">
+                                                    {stdQuestions[currentQIndex].type?.toLowerCase().trim() === 'boolean'
+                                                        ? (stdQuestions[currentQIndex].booleanInstruction || extractBooleanStatements(stdQuestions[currentQIndex]).instructionText)
+                                                        : stdQuestions[currentQIndex].text}
+                                                </p>
 
                                                 <div className="space-y-3 mb-8">
-                                                    {(stdQuestions[currentQIndex].type?.toLowerCase().trim() === 'single' || (stdQuestions[currentQIndex].type?.toLowerCase().trim() === 'boolean' && isLegacySingleBoolean(stdQuestions[currentQIndex]))) ? (
-                                                        (stdQuestions[currentQIndex].options || []).map((opt, i) => (
-                                                            <label key={i} className={`flex items-center gap-3 p-4 rounded-xl border cursor-pointer transition-all ${examAnswers[currentQIndex] === String(i) ? 'border-indigo-500 bg-indigo-50 text-indigo-700 font-bold shadow-sm' : 'border-slate-200 hover:bg-slate-50'}`}>
-                                                                <input type="radio" name={`q_${currentQIndex}`} className="hidden" checked={examAnswers[currentQIndex] === String(i)} onChange={() => setExamAnswers(p => ({ ...p, [currentQIndex]: String(i) }))} />
-                                                                <span className={`w-6 h-6 rounded-full border-2 flex items-center justify-center text-xs shrink-0 ${examAnswers[currentQIndex] === String(i) ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300'}`}>{stdQuestions[currentQIndex].type?.toLowerCase().trim() === 'boolean' ? (i === 0 ? 'B' : 'S') : String.fromCharCode(65 + i)}</span>
-                                                                <span className="text-sm font-medium">{opt}</span>
-                                                            </label>
-                                                        ))
+                                                    {stdQuestions[currentQIndex].type?.toLowerCase().trim() === 'single' ? (
+                                                        (stdQuestions[currentQIndex].displayOptions || (stdQuestions[currentQIndex].options || []).map((t, idx) => ({ origIdx: idx, text: t })).filter(o => o.text)).map((optObj, displayIdx) => {
+                                                            const origVal = String(optObj.origIdx);
+                                                            const isPicked = String(examAnswers[currentQIndex] ?? '') === origVal;
+                                                            return (
+                                                                <label key={origVal} className={`flex items-center gap-3 p-4 rounded-xl border cursor-pointer transition-all ${isPicked ? 'border-indigo-500 bg-indigo-50 text-indigo-700 font-bold shadow-sm' : 'border-slate-200 hover:bg-slate-50'}`}>
+                                                                    <input type="radio" name={`q_${currentQIndex}`} className="hidden" checked={isPicked} onChange={() => setExamAnswers(p => ({ ...p, [currentQIndex]: origVal }))} />
+                                                                    <span className={`w-6 h-6 rounded-full border-2 flex items-center justify-center text-xs shrink-0 ${isPicked ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300'}`}>{String.fromCharCode(65 + displayIdx)}</span>
+                                                                    <span className="text-sm font-medium">{optObj.text}</span>
+                                                                </label>
+                                                            );
+                                                        })
                                                     ) : stdQuestions[currentQIndex].type?.toLowerCase().trim() === 'boolean' ? (
                                                         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
                                                             <div className="grid grid-cols-12 bg-slate-100 px-4 py-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 border-b border-slate-200">
@@ -3677,20 +3762,20 @@ Aturan Penting:
                                                                 <div className="hidden sm:block sm:col-span-4 text-center">Pilihan Jawaban</div>
                                                             </div>
                                                             <div className="divide-y divide-slate-100">
-                                                                {(stdQuestions[currentQIndex].options || []).map((stmt, sIdx) => {
+                                                                {(stdQuestions[currentQIndex].displayStatements || extractBooleanStatements(stdQuestions[currentQIndex]).statements).map((stmtObj, sIdx) => {
                                                                     let currentMap = {};
                                                                     try { currentMap = JSON.parse(examAnswers[currentQIndex] || "{}"); } catch (e) { }
-                                                                    const stmtKey = String(stmt || '').trim() || String(sIdx);
-                                                                    const chosenVal = currentMap[stmtKey];
+                                                                    const origKey = String(stmtObj.origIdx);
+                                                                    const chosenVal = currentMap[origKey];
                                                                     const setChoice = (val) => {
-                                                                        const nextMap = { ...currentMap, [stmtKey]: val };
+                                                                        const nextMap = { ...currentMap, [origKey]: val };
                                                                         setExamAnswers(p => ({ ...p, [currentQIndex]: JSON.stringify(nextMap) }));
                                                                     };
                                                                     return (
-                                                                        <div key={sIdx} className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3 p-4 hover:bg-slate-50/70 transition-colors">
+                                                                        <div key={origKey} className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3 p-4 hover:bg-slate-50/70 transition-colors">
                                                                             <div className="sm:col-span-8 flex items-start gap-2.5">
                                                                                 <span className="w-6 h-6 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">{sIdx + 1}</span>
-                                                                                <span className="text-sm font-medium text-slate-800 leading-relaxed">{stmt}</span>
+                                                                                <span className="text-sm font-medium text-slate-800 leading-relaxed">{stmtObj.text}</span>
                                                                             </div>
                                                                             <div className="sm:col-span-4 flex items-center justify-end sm:justify-center gap-2">
                                                                                 <button
@@ -3714,27 +3799,34 @@ Aturan Penting:
                                                             </div>
                                                         </div>
                                                     ) : stdQuestions[currentQIndex].type?.toLowerCase().trim() === 'multiple' ? (
-                                                        (stdQuestions[currentQIndex].options || []).map((opt, i) => {
-                                                            const currentAns = examAnswers[currentQIndex] ? String(examAnswers[currentQIndex]).split(',') : [];
-                                                            const isChecked = currentAns.includes(String(i));
+                                                        (stdQuestions[currentQIndex].displayOptions || (stdQuestions[currentQIndex].options || []).map((t, idx) => ({ origIdx: idx, text: t })).filter(o => o.text)).map((optObj, displayIdx) => {
+                                                            const origVal = String(optObj.origIdx);
+                                                            const currentAns = examAnswers[currentQIndex] ? String(examAnswers[currentQIndex]).split(',').filter(Boolean) : [];
+                                                            const isChecked = currentAns.includes(origVal);
                                                             return (
-                                                                <label key={i} className={`flex items-center gap-3 p-4 rounded-xl border cursor-pointer transition-all ${isChecked ? 'border-indigo-500 bg-indigo-50 text-indigo-700 font-bold shadow-sm' : 'border-slate-200 hover:bg-slate-50'}`}>
+                                                                <label key={origVal} className={`flex items-center gap-3 p-4 rounded-xl border cursor-pointer transition-all ${isChecked ? 'border-indigo-500 bg-indigo-50 text-indigo-700 font-bold shadow-sm' : 'border-slate-200 hover:bg-slate-50'}`}>
                                                                     <input type="checkbox" className="hidden" checked={isChecked} onChange={(e) => {
                                                                         let newAns = [...currentAns];
-                                                                        if (e.target.checked) newAns.push(String(i)); else newAns = newAns.filter(a => a !== String(i));
+                                                                        if (e.target.checked) {
+                                                                            if (!newAns.includes(origVal)) newAns.push(origVal);
+                                                                        } else {
+                                                                            newAns = newAns.filter(a => a !== origVal);
+                                                                        }
                                                                         setExamAnswers(p => ({ ...p, [currentQIndex]: newAns.join(',') }));
                                                                     }} />
-                                                                    <div className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 ${isChecked ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300'}`}>{isChecked && <Check size={14} />}</div>
-                                                                    <span className="text-sm font-medium">{opt}</span>
+                                                                    <div className={`w-6 h-6 rounded-lg border flex items-center justify-center text-xs font-bold shrink-0 ${isChecked ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 text-slate-500'}`}>{isChecked ? <Check size={14} /> : String.fromCharCode(65 + displayIdx)}</div>
+                                                                    <span className="text-sm font-medium">{optObj.text}</span>
                                                                 </label>
-                                                            )
+                                                            );
                                                         })
                                                     ) : stdQuestions[currentQIndex].type?.toLowerCase().trim() === 'matching' ? (
                                                         <div className="space-y-4">
-                                                            {(stdQuestions[currentQIndex].leftItems || String(stdQuestions[currentQIndex].correct).split('\n').filter(Boolean).map(line => line.split('|')[0]?.trim()).filter(Boolean)).map((leftItem, idx) => {
+                                                            {(stdQuestions[currentQIndex].displayLeftItems || String(stdQuestions[currentQIndex].correct).split('\n').filter(Boolean).map((line, i) => ({ origIdx: i, left: line.split('|')[0]?.trim() })).filter(p => p.left)).map((pairObj, idx) => {
+                                                                const leftItem = pairObj.left;
                                                                 if (!leftItem) return null;
                                                                 let currentAns = {};
                                                                 try { currentAns = JSON.parse(examAnswers[currentQIndex] || "{}"); } catch (e) { }
+                                                                const rightChoices = stdQuestions[currentQIndex].displayRightOptions || stdQuestions[currentQIndex].options || [];
                                                                 return (
                                                                     <div key={idx} className="flex flex-col sm:flex-row sm:items-center gap-3 p-4 bg-white border border-slate-200 rounded-xl shadow-sm hover:border-indigo-300 transition-colors">
                                                                         <div className="flex-1 font-medium text-slate-700 flex items-start gap-2.5">
@@ -3757,7 +3849,7 @@ Aturan Penting:
                                                                             }}
                                                                         >
                                                                             <option value="">-- Pilih Pasangan Jawaban --</option>
-                                                                            {(stdQuestions[currentQIndex].options || []).map((opt, oIdx) => (
+                                                                            {rightChoices.map((opt, oIdx) => (
                                                                                 <option key={oIdx} value={opt}>{opt}</option>
                                                                             ))}
                                                                         </select>
@@ -3794,10 +3886,11 @@ Aturan Penting:
                                                                 const parsed = JSON.parse(ans);
                                                                 isAnswered = Object.values(parsed).filter(Boolean).length > 0;
                                                             } catch (e) { }
-                                                        } else if (qTypeL === 'boolean' && !isLegacySingleBoolean(q)) {
+                                                        } else if (qTypeL === 'boolean') {
                                                             try {
                                                                 const parsed = JSON.parse(ans);
-                                                                isAnswered = Object.keys(parsed).length >= (q.options || []).length;
+                                                                const expectedLen = (q.displayStatements || extractBooleanStatements(q).statements).length;
+                                                                isAnswered = Object.keys(parsed).length >= expectedLen;
                                                             } catch (e) { }
                                                         } else {
                                                             isAnswered = true;
@@ -4440,6 +4533,7 @@ Aturan Penting:
                                 )}
                                 <button onClick={() => setAdminMenu('classes')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${adminMenu === 'classes' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'} ${!sidebarExpanded && 'justify-center'}`}><Layers size={20} />{sidebarExpanded && (role === 'admin' ? 'Data Kelas' : 'Kelas Diampu')}</button>
                                 <button onClick={() => setAdminMenu('students')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${adminMenu === 'students' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'} ${!sidebarExpanded && 'justify-center'}`}><Users size={20} />{sidebarExpanded && (role === 'admin' ? 'Data Murid' : 'Murid Binaan')}</button>
+                                <button onClick={() => setAdminMenu('student_cards')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${adminMenu === 'student_cards' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'} ${!sidebarExpanded && 'justify-center'}`}><QrCode size={20} />{sidebarExpanded && 'Kartu Peserta & QR'}</button>
                             </>
                         )}
                     </div>
@@ -5592,15 +5686,23 @@ Aturan Penting:
                                                             {i.password}
                                                         </td>
                                                         <td className="p-4">
-                                                            <div className="flex gap-2 justify-center">
-                                                                {(role === 'admin' || (role === 'guru' && currentUser?.teacherType === 'guru_kelas')) && (
-                                                                    <>
-                                                                        <button type="button" onClick={() => handleResetUserPassword('student', i.id, i.name)} className="bg-white border border-slate-200 text-amber-600 p-2 rounded-xl hover:bg-amber-50 transition-colors shadow-2xs cursor-pointer" title="Reset Kata Sandi Murid"><Key size={15} /></button>
-                                                                        <button onClick={() => openModal('student', i)} className="bg-white border border-slate-200 text-blue-600 p-2 rounded-xl hover:bg-blue-50 transition-colors shadow-2xs cursor-pointer" title="Edit Data Murid"><Edit size={15} /></button>
-                                                                        <button onClick={() => initiateDelete('student', i.id)} className="bg-white border border-slate-200 text-rose-500 p-2 rounded-xl hover:bg-rose-50 transition-colors shadow-2xs cursor-pointer" title="Hapus Murid"><Trash2 size={15} /></button>
-                                                                    </>
-                                                                )}
-                                                            </div>
+                                                                <div className="flex gap-2 justify-center">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => downloadSingleStudentCardPdf(i, currentActiveSchool, 'KARTU PESERTA UJIAN CBT').then(() => showToast(`Kartu PDF "${i.name}" diunduh!`, 'success'))}
+                                                                        className="bg-white border border-slate-200 text-indigo-600 p-2 rounded-xl hover:bg-indigo-50 transition-colors shadow-2xs cursor-pointer"
+                                                                        title="Unduh Kartu Peserta & QR (PDF)"
+                                                                    >
+                                                                        <QrCode size={15} />
+                                                                    </button>
+                                                                    {(role === 'admin' || (role === 'guru' && currentUser?.teacherType === 'guru_kelas')) && (
+                                                                        <>
+                                                                            <button type="button" onClick={() => handleResetUserPassword('student', i.id, i.name)} className="bg-white border border-slate-200 text-amber-600 p-2 rounded-xl hover:bg-amber-50 transition-colors shadow-2xs cursor-pointer" title="Reset Kata Sandi Murid"><Key size={15} /></button>
+                                                                            <button onClick={() => openModal('student', i)} className="bg-white border border-slate-200 text-blue-600 p-2 rounded-xl hover:bg-blue-50 transition-colors shadow-2xs cursor-pointer" title="Edit Data Murid"><Edit size={15} /></button>
+                                                                            <button onClick={() => initiateDelete('student', i.id)} className="bg-white border border-slate-200 text-rose-500 p-2 rounded-xl hover:bg-rose-50 transition-colors shadow-2xs cursor-pointer" title="Hapus Murid"><Trash2 size={15} /></button>
+                                                                        </>
+                                                                    )}
+                                                                </div>
                                                         </td>
                                                     </tr>
                                                 ))}
@@ -6074,22 +6176,24 @@ Aturan Penting:
                                                                         })}
                                                                     </div>
                                                                 )}
-                                                                {q.type === 'boolean' && !isLegacySingleBoolean(q) && Array.isArray(q.options) && q.options.length > 0 && (
-                                                                    <div className="mt-3.5 space-y-1.5">
-                                                                        {q.options.map((stmt, sIdx) => {
-                                                                            const ansVal = (String(q.correct || '').split(',')[sIdx] || 'B').trim().toUpperCase();
-                                                                            const isTrue = ansVal !== 'S';
-                                                                            return (
-                                                                                <div key={sIdx} className="flex items-center justify-between gap-3 text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                                                                                    <span className="text-slate-700 font-medium">{sIdx + 1}. {stmt}</span>
-                                                                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${isTrue ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-rose-100 text-rose-800 border border-rose-200'}`}>
-                                                                                        {isTrue ? '✓ BENAR' : '✕ SALAH'}
-                                                                                    </span>
-                                                                                </div>
-                                                                            );
-                                                                        })}
-                                                                    </div>
-                                                                )}
+                                                                {q.type === 'boolean' && (() => {
+                                                                    const { statements } = extractBooleanStatements(q);
+                                                                    return (
+                                                                        <div className="mt-3.5 space-y-1.5">
+                                                                            {statements.map((stmtObj, sIdx) => {
+                                                                                const isTrue = stmtObj.expected !== 'S';
+                                                                                return (
+                                                                                    <div key={sIdx} className="flex items-center justify-between gap-3 text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                                                                                        <span className="text-slate-700 font-medium">{sIdx + 1}. {stmtObj.text}</span>
+                                                                                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${isTrue ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-rose-100 text-rose-800 border border-rose-200'}`}>
+                                                                                            {isTrue ? '✓ BENAR' : '✕ SALAH'}
+                                                                                        </span>
+                                                                                    </div>
+                                                                                );
+                                                                            })}
+                                                                        </div>
+                                                                    );
+                                                                })()}
                                                                 {q.type === 'matching' && q.correct && (
                                                                     <div className="mt-3.5 space-y-1.5">
                                                                         {String(q.correct).split('\n').filter(Boolean).map((line, pIdx) => {
@@ -6290,23 +6394,101 @@ Aturan Penting:
                         )
                     )}
 
-                    {/* ANALYSIS / Laporan Ujian */}
+                    {/* MENU KHUSUS CETAK KARTU PESERTA LOGIN & QR CODE */}
+                    {adminMenu === 'student_cards' && (role === 'admin' || role === 'guru') && (
+                        <StudentCardsManager
+                            classesList={getMyClasses()}
+                            studentsList={role === 'guru' ? getMyStudents().filter(st => getMyClasses().some(c => c.name === st.class)) : getMyStudents()}
+                            schoolData={currentActiveSchool}
+                            activeAcademicYear={activeAcademicYear}
+                            activeSemester={activeSemester}
+                            canEditSchoolLogo={role === 'admin'}
+                            onNavigateSchoolSettings={() => setAdminMenu('school')}
+                            showToast={showToast}
+                            onOpenPrintCollective={(studentsToPrint, classLabel, activityTitle) => {
+                                setPrintData({
+                                    type: 'kartu_login',
+                                    class: classLabel,
+                                    subjectName: 'Semua Mata Pelajaran',
+                                    date: new Date().toISOString().split('T')[0],
+                                    students: studentsToPrint,
+                                    teacherName: currentUser?.name || currentActiveSchool.adminName,
+                                    questions: [],
+                                    printForm: { ...printForm, activityName: activityTitle || 'KARTU PESERTA UJIAN CBT' }
+                                });
+                            }}
+                            onOpenPrintSingle={(singleStudent, activityTitle) => {
+                                setPrintData({
+                                    type: 'kartu_login',
+                                    class: singleStudent.class,
+                                    subjectName: 'Semua Mata Pelajaran',
+                                    date: new Date().toISOString().split('T')[0],
+                                    students: [singleStudent],
+                                    teacherName: currentUser?.name || currentActiveSchool.adminName,
+                                    questions: [],
+                                    printForm: { ...printForm, activityName: activityTitle || 'KARTU PESERTA UJIAN CBT' }
+                                });
+                            }}
+                        />
+                    )}
+
+                    {/* ANALYSIS / Laporan Ujian & Analisis Butir Soal */}
                     {adminMenu === 'analysis' && (
                         <div className="bg-white rounded-2xl sm:rounded-3xl shadow-sm border border-slate-100 p-4 sm:p-8 animate-fade-in space-y-6 sm:space-y-8 max-w-7xl mx-auto">
                             <div className="text-center mb-6 sm:mb-8 border-b border-slate-100 pb-5 sm:pb-6">
                                 <div className="w-12 h-12 sm:w-14 sm:h-14 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center mx-auto mb-3"><BarChart2 size={24} /></div>
-                                <h2 className="text-xl sm:text-2xl font-bold text-slate-800 tracking-tight">LAPORAN HASIL UJIAN</h2>
+                                <h2 className="text-xl sm:text-2xl font-bold text-slate-800 tracking-tight">LAPORAN & ANALISIS JAWABAN UJIAN</h2>
                                 <p className="text-slate-500 font-semibold mt-1 uppercase tracking-widest text-[10px]">{currentActiveSchool.name} • Semester {activeSemester} ({activeAcademicYear})</p>
                             </div>
 
-                            <div className="flex flex-col lg:flex-row gap-4 bg-slate-50 p-4 sm:p-5 rounded-2xl border border-slate-200 mb-6">
+                            <div className="flex flex-col xl:flex-row gap-4 bg-slate-50 p-4 sm:p-5 rounded-2xl border border-slate-200 mb-6">
                                 <div className="flex flex-col sm:flex-row gap-3 flex-1">
                                     <div className="relative flex-1"><Filter className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><select className="w-full pl-10 pr-4 py-2.5 border border-slate-200 focus:border-indigo-400 rounded-xl text-sm bg-white outline-none font-semibold text-slate-700 shadow-sm" value={analysisFilterClass} onChange={e => setAnalysisFilterClass(e.target.value)}><option value="">Seluruh Kelas</option>{getMyClasses().map(c => <option key={c.id} value={c.name}>{c.name}</option>)}</select></div>
-                                    <div className="relative flex-1"><BookOpen className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><select className="w-full pl-10 pr-4 py-2.5 border border-slate-200 focus:border-indigo-400 rounded-xl text-sm bg-white outline-none font-semibold text-slate-700 shadow-sm" value={analysisFilterSubject} onChange={e => setAnalysisFilterSubject(e.target.value)}><option value="">Seluruh Mata Pelajaran</option>{getMySubjects().map(s => <option key={s.id} value={s.name}>{s.name}</option>)}</select></div>
+                                    <div className="relative flex-1"><BookOpen className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><select className="w-full pl-10 pr-4 py-2.5 border border-slate-200 focus:border-indigo-400 rounded-xl text-sm bg-white outline-none font-semibold text-slate-700 shadow-sm" value={analysisFilterSubject} onChange={e => setAnalysisFilterSubject(e.target.value)}><option value="">Seluruh Mata Pelajaran</option>{getMySubjects().map(s => <option key={s.id} value={s.name}>{s.name} ({s.class})</option>)}</select></div>
                                 </div>
-                                <div className="flex gap-2">
-                                    <button onClick={handlePrintResults} className="flex-1 sm:flex-none justify-center bg-white border border-slate-200 text-slate-600 px-5 py-2.5 rounded-xl flex gap-1.5 items-center hover:bg-slate-50 font-semibold text-sm shadow-sm transition-colors"><Printer size={16} /> Print</button>
-                                    <button onClick={handlePrintExcel} className="flex-1 sm:flex-none justify-center bg-emerald-600 text-white px-5 py-2.5 rounded-xl flex gap-1.5 items-center hover:bg-emerald-700 font-semibold text-sm shadow-sm transition-colors"><Download size={16} /> Excel</button>
+                                <div className="flex flex-wrap gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={handlePrintResults}
+                                        className="flex-1 sm:flex-none justify-center bg-white border border-slate-200 text-slate-700 px-4 py-2.5 rounded-xl flex gap-1.5 items-center hover:bg-slate-100 font-bold text-xs shadow-sm transition-colors cursor-pointer"
+                                    >
+                                        <Printer size={15} /> Cetak Rekap
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={filteredResultsList.length === 0}
+                                        onClick={() =>
+                                            downloadCollectiveAnalysisPdf({
+                                                resultsList: filteredResultsList,
+                                                getQuestionsForSubjectName: getQuestionsForSubjectAndClass,
+                                                schoolData: currentActiveSchool,
+                                                studentsList: getMyStudents(),
+                                                filterClassLabel: analysisFilterClass || 'Seluruh Kelas',
+                                                filterSubjectLabel: analysisFilterSubject || 'Seluruh Mata Pelajaran'
+                                            }).then(() => showToast('PDF Analisis Kolektif berhasil diunduh!', 'success'))
+                                        }
+                                        className="flex-1 sm:flex-none justify-center bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-4 py-2.5 rounded-xl flex gap-1.5 items-center font-bold text-xs shadow-sm transition-colors cursor-pointer"
+                                    >
+                                        <Download size={15} /> Unduh Kolektif (PDF)
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={filteredResultsList.length === 0}
+                                        onClick={() =>
+                                            downloadCollectiveAnalysisExcel({
+                                                resultsList: filteredResultsList,
+                                                getQuestionsForSubjectName: getQuestionsForSubjectAndClass,
+                                                schoolData: currentActiveSchool,
+                                                studentsList: getMyStudents(),
+                                                filterClassLabel: analysisFilterClass || 'Seluruh_Kelas',
+                                                filterSubjectLabel: analysisFilterSubject || 'Seluruh_Mapel',
+                                                loadSheetJS
+                                            }).then(() => showToast('Excel Analisis Kolektif (Rekap + Rincian Soal) berhasil diunduh!', 'success'))
+                                        }
+                                        className="flex-1 sm:flex-none justify-center bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2.5 rounded-xl flex gap-1.5 items-center font-bold text-xs shadow-sm transition-colors cursor-pointer"
+                                    >
+                                        <FileSpreadsheet size={15} /> Unduh Analisis Kolektif (.XLSX)
+                                    </button>
                                 </div>
                             </div>
 
@@ -6318,33 +6500,96 @@ Aturan Penting:
                                             <th className="p-4">Nama Murid</th>
                                             <th className="p-4">Kelas</th>
                                             <th className="p-4">Mata Pelajaran</th>
+                                            <th className="p-4 text-center">Benar / Salah</th>
                                             <th className="p-4 text-center">Skor Akhir</th>
                                             <th className="p-4 text-center">Status</th>
-                                            <th className="p-4 text-center w-28">Aksi</th>
+                                            <th className="p-4 text-center">Analisis & Unduh</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
-                                        {filteredResultsList.length > 0 ? filteredResultsList.sort((a, b) => b.score - a.score).map((res, i) => (
-                                            <tr key={res.id} className="hover:bg-slate-50 transition-colors">
-                                                <td className="p-4 text-center font-bold text-slate-400 text-sm">#{i + 1}</td>
-                                                <td className="p-4 font-semibold text-slate-800 text-sm">
-                                                    {res.studentName}
-                                                    {res.verified && <CheckCircle size={12} className="inline ml-1 text-emerald-500" title="Sudah Diverifikasi" />}
-                                                </td>
-                                                <td className="p-4 font-medium text-slate-500 text-xs">{res.class}</td>
-                                                <td className="p-4 font-medium text-slate-500 text-xs">{res.subject}</td>
-                                                <td className="p-4 text-center"><span className={`font-black text-lg ${res.score >= 75 ? 'text-emerald-600' : 'text-rose-600'}`}>{res.score.toFixed(0)}</span></td>
-                                                <td className="p-4 text-center"><span className={`px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider uppercase ${res.score >= 75 ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' : 'bg-rose-50 text-rose-600 border border-rose-100'}`}>{res.score >= 75 ? 'LULUS' : 'REMEDIAL'}</span></td>
-                                                <td className="p-4 text-center">
-                                                    <div className="flex justify-center gap-2">
-                                                        <button onClick={() => { setEditingItem(res); setModalType('verify'); setModalOpen(true); }} className="px-3 py-1.5 text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition-colors flex items-center gap-1.5" title="Verifikasi & Beri Nilai Manual"><CheckSquare size={14} /> Analisis Jawaban</button>
-                                                        <button onClick={() => initiateDelete('result', res.id)} className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition-colors" title="Hapus Hasil"><Trash2 size={16} /></button>
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        )) : (
+                                        {filteredResultsList.length > 0 ? [...filteredResultsList].sort((a, b) => b.score - a.score).map((res, i) => {
+                                            const subjQs = getQuestionsForResultItem(res);
+                                            const summary = analyzeStudentResult(res, subjQs);
+                                            const stObj = getMyStudents().find(st => st.id === res.studentId || st.name === res.studentName);
+                                            const studentNisn = res.nisn || res.nis || stObj?.nisn || stObj?.nis || '-';
+                                            return (
+                                                <tr key={res.id} className="hover:bg-slate-50 transition-colors">
+                                                    <td className="p-4 text-center font-bold text-slate-400 text-sm">#{i + 1}</td>
+                                                    <td className="p-4 font-semibold text-slate-800 text-sm">
+                                                        <div>{res.studentName} {res.verified && <CheckCircle size={12} className="inline ml-1 text-emerald-500" title="Sudah Diverifikasi" />}</div>
+                                                        <span className="text-[10px] font-mono text-slate-400">NISN: {studentNisn}</span>
+                                                    </td>
+                                                    <td className="p-4 font-medium text-slate-500 text-xs">{res.class}</td>
+                                                    <td className="p-4 font-medium text-slate-500 text-xs">{res.subject}</td>
+                                                    <td className="p-4 text-center">
+                                                        <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
+                                                            <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200" title="Jumlah Soal Benar Penuh">
+                                                                ✓ {summary.correctCount} Benar
+                                                            </span>
+                                                            {summary.partialCount > 0 && (
+                                                                <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-amber-50 text-amber-700 border border-amber-200" title="Jumlah Soal Benar Sebagian (Poin Proporsional)">
+                                                                    ◐ {summary.partialCount} Sebagian
+                                                                </span>
+                                                            )}
+                                                            <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200" title="Jumlah Soal Salah / Tidak Dijawab">
+                                                                ✕ {summary.wrongCount} Salah
+                                                            </span>
+                                                        </div>
+                                                    </td>
+                                                    <td className="p-4 text-center">
+                                                        <span className={`font-black text-lg ${summary.finalScore >= 75 ? 'text-emerald-600' : 'text-rose-600'}`}>{summary.finalScore.toFixed(0)}</span>
+                                                        <span className="block text-[10px] text-slate-400 font-semibold">{summary.earnedTotal}/{summary.totalWeight} Poin</span>
+                                                    </td>
+                                                    <td className="p-4 text-center"><span className={`px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider uppercase ${summary.finalScore >= 75 ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' : 'bg-rose-50 text-rose-600 border border-rose-100'}`}>{summary.finalScore >= 75 ? 'LULUS' : 'REMEDIAL'}</span></td>
+                                                    <td className="p-4 text-center">
+                                                        <div className="flex flex-wrap justify-center gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => { setEditingItem(res); setModalType('verify'); setModalOpen(true); }}
+                                                                className="px-3 py-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition-colors flex items-center gap-1 cursor-pointer"
+                                                                title="Lihat Rincian Jawaban Tiap Soal & Verifikasi Nilai"
+                                                            >
+                                                                <CheckSquare size={13} /> Rincian Soal
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    downloadSingleStudentAnalysisPdf({
+                                                                        result: res,
+                                                                        subjectQuestions: subjQs,
+                                                                        schoolData: currentActiveSchool,
+                                                                        studentNisn
+                                                                    }).then(() => showToast(`Analisis PDF "${res.studentName}" berhasil diunduh!`, 'success'))
+                                                                }
+                                                                className="p-1.5 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition-colors cursor-pointer"
+                                                                title="Unduh Analisis Jawaban Siswa Ini (PDF)"
+                                                            >
+                                                                <Download size={14} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    downloadSingleStudentAnalysisExcel({
+                                                                        result: res,
+                                                                        subjectQuestions: subjQs,
+                                                                        schoolData: currentActiveSchool,
+                                                                        studentNisn,
+                                                                        loadSheetJS
+                                                                    }).then(() => showToast(`Analisis Excel "${res.studentName}" berhasil diunduh!`, 'success'))
+                                                                }
+                                                                className="p-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg border border-emerald-200 transition-colors cursor-pointer"
+                                                                title="Unduh Analisis Jawaban Siswa Ini (.xlsx)"
+                                                            >
+                                                                <FileSpreadsheet size={14} />
+                                                            </button>
+                                                            <button onClick={() => initiateDelete('result', res.id)} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer" title="Hapus Hasil"><Trash2 size={15} /></button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        }) : (
                                             <tr>
-                                                <td colSpan="6" className="p-12 text-center text-slate-400 bg-slate-50/50">
+                                                <td colSpan="8" className="p-12 text-center text-slate-400 bg-slate-50/50">
                                                     <BarChart2 size={40} className="mx-auto mb-3 text-slate-300" />
                                                     <p className="text-base font-bold">Belum Ada Data</p>
                                                     <p className="font-medium mt-1 text-xs">Pastikan siswa telah menyelesaikan ujian atau periksa filter Anda.</p>
@@ -6363,25 +6608,60 @@ Aturan Penting:
                             <div className="relative z-10">
                                 <div className="w-14 h-14 sm:w-16 sm:h-16 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center mx-auto mb-5 sm:mb-6"><Power size={30} /></div>
                                 <h2 className="text-2xl sm:text-3xl font-bold text-slate-800 mb-2 sm:mb-3 tracking-tight">Pusat Kendali Ujian</h2>
-                                <p className="text-slate-500 mb-6 sm:mb-8 max-w-xl mx-auto font-medium text-xs sm:text-sm leading-relaxed">Aktifkan sesi ujian secara terpusat. Tentukan <strong>Blueprint Kognitif</strong> agar sistem mengacak proporsi soal berdasarkan level kesulitannya.</p>
+                                <p className="text-slate-500 mb-6 sm:mb-8 max-w-xl mx-auto font-medium text-xs sm:text-sm leading-relaxed">Aktifkan sesi ujian secara terpusat. Atur <strong>Durasi Waktu Mundur</strong> dan <strong>Blueprint Kognitif</strong> agar sistem mengacak soal secara proporsional.</p>
 
                                 <form onSubmit={generateNewToken} className="bg-slate-50 p-4 sm:p-6 rounded-2xl border border-slate-200 mx-auto text-left shadow-sm">
                                     <div className="mb-6">
                                         <label className="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wider">Pilih Mata Pelajaran</label>
                                         <select className="w-full p-3.5 border border-slate-200 focus:border-rose-400 rounded-xl outline-none font-semibold text-slate-700 bg-white shadow-sm text-sm transition-all" value={examBlueprint.subjectId} onChange={(e) => setExamBlueprint({ ...examBlueprint, subjectId: e.target.value })} required><option value="">-- Sentuh untuk Memilih --</option>{getMySubjects().map(s => <option key={s.id} value={s.id}>{s.name} ({s.class}) - Oleh: {getMyTeachers().find(t => t.id === s.teacherId)?.name || 'Admin'}</option>)}</select>
                                     </div>
-                                    <div className="bg-white p-5 rounded-xl border border-slate-200 mb-6 shadow-sm">
-                                        <div className="flex justify-between items-center border-b border-slate-100 pb-3 mb-4">
-                                            <h4 className="font-bold text-slate-800 text-sm">Cetak Biru (Blueprint) Soal</h4>
-                                            <div className={`px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider uppercase ${parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots) === 100 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>Total: {parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots)}%</div>
+                                    <div className="bg-white p-5 rounded-xl border border-slate-200 mb-6 shadow-sm space-y-5">
+                                        <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+                                            <h4 className="font-bold text-slate-800 text-sm">Pengaturan Waktu & Cetak Biru (Blueprint)</h4>
+                                            <div className={`px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider uppercase ${parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots) === 100 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>Total Kognitif: {parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots)}%</div>
                                         </div>
-                                        <div className="mb-4">
-                                            <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Jumlah Soal Ditampilkan</label>
-                                            <div className="flex items-center gap-2">
-                                                <input type="number" min="1" value={examBlueprint.total} onChange={e => setExamBlueprint({ ...examBlueprint, total: e.target.value })} className="w-24 p-2.5 border border-slate-200 rounded-lg text-center font-bold text-sm outline-none focus:border-indigo-400" />
-                                                <span className="text-xs font-semibold text-slate-500">Soal (diacak dari Bank Soal)</span>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                                                <label className="block text-[10px] font-bold text-slate-500 mb-2 uppercase tracking-wider">Jumlah Soal Ditampilkan</label>
+                                                <div className="flex items-center gap-2">
+                                                    <input type="number" min="1" value={examBlueprint.total} onChange={e => setExamBlueprint({ ...examBlueprint, total: e.target.value })} className="w-24 p-2.5 border border-slate-200 bg-white rounded-lg text-center font-bold text-sm outline-none focus:border-indigo-400" />
+                                                    <span className="text-xs font-semibold text-slate-500">Butir Soal (Diacak)</span>
+                                                </div>
+                                            </div>
+
+                                            {/* SETTING WAKTU MUNDUR UJIAN */}
+                                            <div className="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200/80">
+                                                <label className="block text-[10px] font-extrabold text-indigo-800 mb-2 uppercase tracking-wider flex items-center gap-1.5">
+                                                    <Timer size={13} className="text-indigo-600" /> Waktu Mundur / Durasi Ujian
+                                                </label>
+                                                <div className="flex items-center gap-2 mb-2">
+                                                    <input
+                                                        type="number"
+                                                        min="5"
+                                                        max="360"
+                                                        value={examBlueprint.durationMinutes ?? 90}
+                                                        onChange={e => setExamBlueprint({ ...examBlueprint, durationMinutes: e.target.value })}
+                                                        className="w-24 p-2.5 border border-indigo-300 bg-white rounded-lg text-center font-black text-indigo-700 text-sm outline-none focus:border-indigo-600"
+                                                        required
+                                                    />
+                                                    <span className="text-xs font-bold text-indigo-900">Menit</span>
+                                                </div>
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {[30, 45, 60, 90, 120].map(mins => (
+                                                        <button
+                                                            key={mins}
+                                                            type="button"
+                                                            onClick={() => setExamBlueprint({ ...examBlueprint, durationMinutes: mins })}
+                                                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition-colors cursor-pointer ${Number(examBlueprint.durationMinutes) === mins ? 'bg-indigo-600 text-white' : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-100'}`}
+                                                        >
+                                                            {mins}m
+                                                        </button>
+                                                    ))}
+                                                </div>
                                             </div>
                                         </div>
+
                                         <div className="grid grid-cols-3 gap-4">
                                             <div className="bg-slate-50 p-3 rounded-xl border border-slate-100"><label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">LOTS</label><div className="flex items-center gap-1"><input type="number" min="0" max="100" value={examBlueprint.lots} onChange={e => setExamBlueprint({ ...examBlueprint, lots: e.target.value })} className="w-full p-2 border border-transparent bg-white rounded-lg text-center font-bold text-base outline-none focus:border-emerald-400" /><span className="font-bold text-slate-400 text-xs">%</span></div></div>
                                             <div className="bg-slate-50 p-3 rounded-xl border border-slate-100"><label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">MOTS</label><div className="flex items-center gap-1"><input type="number" min="0" max="100" value={examBlueprint.mots} onChange={e => setExamBlueprint({ ...examBlueprint, mots: e.target.value })} className="w-full p-2 border border-transparent bg-white rounded-lg text-center font-bold text-base outline-none focus:border-amber-400" /><span className="font-bold text-slate-400 text-xs">%</span></div></div>
@@ -6434,8 +6714,11 @@ Aturan Penting:
                                                     <div key={exam.token} className="bg-white p-5 rounded-2xl border border-rose-200 shadow-sm relative overflow-hidden flex flex-col">
                                                         <div className="absolute top-0 right-0 bg-rose-500 text-white text-[9px] font-bold tracking-wider px-3 py-1 rounded-bl-xl">LIVE NOW</div>
                                                         <h4 className="text-lg font-bold text-slate-800 mb-0.5 mt-1">{sub?.name}</h4>
-                                                        <div className="flex items-center gap-2 mb-4">
+                                                        <div className="flex flex-wrap items-center gap-2 mb-4">
                                                             <p className="text-slate-500 text-xs font-semibold uppercase tracking-wider">Kelas {sub?.class}</p>
+                                                            <span className="bg-indigo-100 text-indigo-700 text-[10px] font-bold px-2 py-0.5 rounded border border-indigo-200 flex items-center gap-1">
+                                                                <Timer size={11} /> {exam.durationMinutes || exam.blueprint?.durationMinutes || 90} Menit
+                                                            </span>
                                                             <span className="bg-purple-100 text-purple-700 text-[10px] font-bold px-2 py-0.5 rounded border border-purple-200">
                                                                 Sem. {exam.semester || activeSemester} ({exam.academicYear || activeAcademicYear})
                                                             </span>
@@ -6578,9 +6861,9 @@ Aturan Penting:
                                 </div>
 
                                 <div className="pt-5 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-                                    <button onClick={() => handleOpenPrintPreview('attendance')} className="bg-indigo-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-indigo-700 shadow-sm transition-all"><ClipboardList size={22} /> Cetak Daftar Hadir</button>
-                                    <button onClick={() => handleOpenPrintPreview('report')} className="bg-emerald-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-emerald-700 shadow-sm transition-all"><FileText size={22} /> Cetak Berita Acara</button>
-                                    <button onClick={() => handleOpenPrintPreview('kartu_login')} className="bg-fuchsia-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-fuchsia-700 shadow-sm transition-all"><User size={22} /> Cetak Kartu Login</button>
+                                    <button type="button" onClick={() => handleOpenPrintPreview('attendance')} className="bg-indigo-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-indigo-700 shadow-sm transition-all cursor-pointer"><ClipboardList size={22} /> Cetak Daftar Hadir</button>
+                                    <button type="button" onClick={() => handleOpenPrintPreview('report')} className="bg-emerald-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-emerald-700 shadow-sm transition-all cursor-pointer"><FileText size={22} /> Cetak Berita Acara</button>
+                                    <button type="button" onClick={() => setAdminMenu('student_cards')} className="bg-fuchsia-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-fuchsia-700 shadow-sm transition-all cursor-pointer"><QrCode size={22} /> Menu Kartu & QR (.ZIP/PDF)</button>
                                 </div>
                             </div>
                         </div>
@@ -7333,6 +7616,16 @@ Aturan Penting:
                                                 <Users size={18} />
                                             </div>
                                             <span className="text-xs">{role === 'admin' ? 'Data Murid' : 'Murid Binaan'}</span>
+                                        </button>
+
+                                        <button
+                                            onClick={() => { setAdminMenu('student_cards'); setMobileAdminDrawerOpen(false); }}
+                                            className={`flex items-center gap-3 p-3 rounded-2xl border text-left transition-all ${adminMenu === 'student_cards' ? 'bg-indigo-50 border-indigo-200 text-indigo-700 font-bold' : 'bg-slate-50/70 border-slate-200/80 text-slate-700 font-medium hover:bg-slate-100'}`}
+                                        >
+                                            <div className="w-8 h-8 rounded-xl bg-white shadow-2xs flex items-center justify-center text-indigo-600 shrink-0">
+                                                <QrCode size={18} />
+                                            </div>
+                                            <span className="text-xs">Kartu & QR Siswa</span>
                                         </button>
 
                                         <button
@@ -8679,81 +8972,151 @@ Aturan Penting:
                                     </div>
                                 )}
 
-                                {/* VERIFY FORM */}
-                                {modalType === 'verify' && editingItem && (
-                                    <div className="space-y-6">
-                                        <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
-                                            <p className="text-xs font-bold text-slate-500 uppercase">Siswa: <span className="text-indigo-600">{editingItem.studentName}</span></p>
-                                            <p className="text-xs font-bold text-slate-500 uppercase mt-1">Mapel: <span className="text-indigo-600">{editingItem.subject}</span></p>
-                                        </div>
-                                        <div className="space-y-6">
-                                            {getMyQuestions().filter(q => getMySubjects().find(s => s.name === editingItem.subject)?.id === q.subjectId).map((q, i) => {
-                                                const formatAnswer = (type, ans, options) => {
-                                                    if (ans === undefined || ans === null || ans === '') return 'Tidak dijawab';
-                                                    if (type === 'single') {
-                                                        const idx = parseInt(ans);
-                                                        return !isNaN(idx) && options && options[idx] ? `${String.fromCharCode(65 + idx)}. ${options[idx]}` : ans;
-                                                    }
-                                                    if (type === 'multiple') {
-                                                        const indices = String(ans).split(',');
-                                                        return indices.map(i => {
-                                                            const idx = parseInt(i);
-                                                            return !isNaN(idx) && options && options[idx] ? `${String.fromCharCode(65 + idx)}. ${options[idx]}` : i;
-                                                        }).join(' | ');
-                                                    }
-                                                    if (type === 'boolean') {
-                                                        if (isLegacySingleBoolean(q)) {
-                                                            return String(ans) === "0" ? "Pernyataan BENAR" : "Pernyataan SALAH";
-                                                        }
-                                                        if (typeof ans === 'string' && ans.trim().startsWith('{')) {
-                                                            try {
-                                                                const parsed = JSON.parse(ans);
-                                                                return (options || []).map((st, sIdx) => {
-                                                                    const k = String(st || '').trim() || String(sIdx);
-                                                                    const v = parsed[k] ?? parsed[String(sIdx)];
-                                                                    return `${sIdx + 1}. ${st} -> ${v === 'B' ? 'BENAR' : v === 'S' ? 'SALAH' : '-'}`;
-                                                                }).join('\n');
-                                                            } catch (e) { }
-                                                        }
-                                                        const parts = String(ans).split(',').map(s => s.trim().toUpperCase());
-                                                        return (options || []).map((st, sIdx) => `${sIdx + 1}. ${st} -> ${parts[sIdx] === 'S' ? 'SALAH' : 'BENAR'}`).join('\n');
-                                                    }
-                                                    if (type === 'matching') {
-                                                        try {
-                                                            const parsed = typeof ans === 'string' ? JSON.parse(ans) : ans;
-                                                            return Object.entries(parsed).map(([k, v]) => `${k} -> ${v}`).join('\n');
-                                                        } catch (e) {
-                                                            return String(ans);
-                                                        }
-                                                    }
-                                                    return String(ans);
-                                                };
+                                {/* VERIFY & DETAILED ITEM ANALYSIS FORM */}
+                                {modalType === 'verify' && editingItem && (() => {
+                                    const verifyQuestions = getQuestionsForResultItem(editingItem);
+                                    const analysis = analyzeStudentResult(editingItem, verifyQuestions);
+                                    const stObj = getMyStudents().find(st => st.id === editingItem.studentId || st.name === editingItem.studentName);
+                                    const studentNisn = editingItem.nisn || editingItem.nis || stObj?.nisn || stObj?.nis || '-';
 
-                                                return (
-                                                    <div key={q.id} className="p-4 border border-slate-200 rounded-xl space-y-3">
-                                                        <p className="font-semibold text-slate-800 text-sm whitespace-pre-wrap">{q.text}</p>
-                                                        <div className="bg-slate-50 p-3 rounded-lg text-sm">
-                                                            <p className="font-bold text-slate-600 mb-1">Kunci Jawaban Benar:</p>
-                                                            <p className="text-slate-800 whitespace-pre-wrap">{formatAnswer(q.type, q.correct, q.options)}</p>
-                                                        </div>
-                                                        <div className="bg-indigo-50 p-3 rounded-lg text-sm border border-indigo-100">
-                                                            <p className="font-bold text-indigo-700 mb-1">Jawaban Siswa:</p>
-                                                            <p className="text-indigo-900 font-medium whitespace-pre-wrap">
-                                                                {editingItem.rawAnswersMap?.[q.id] !== undefined ?
-                                                                    formatAnswer(q.type, editingItem.rawAnswersMap[q.id], q.options)
-                                                                    : <span className="text-slate-400 italic">Tidak dijawab</span>}
-                                                            </p>
-                                                        </div>
-                                                        <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                                                            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Poin Didapat (Max: {q.weight || 10})</label>
-                                                            <input type="number" name={`score_${q.id}`} defaultValue={editingItem.earnedScores?.[q.id] || 0} max={q.weight || 10} min="0" className="w-20 p-2 border border-slate-300 rounded-lg outline-none focus:border-indigo-500 font-bold text-center text-indigo-600 text-sm bg-white" />
-                                                        </div>
+                                    return (
+                                        <div className="space-y-6">
+                                            {/* Header Biodata & Tombol Unduh Analisis Per Siswa */}
+                                            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-4">
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                    <div>
+                                                        <p className="text-xs font-extrabold text-slate-800 uppercase">
+                                                            Peserta: <span className="text-indigo-600">{editingItem.studentName}</span>
+                                                            <span className="text-slate-400 font-mono ml-2">({studentNisn})</span>
+                                                        </p>
+                                                        <p className="text-[11px] font-bold text-slate-500 uppercase mt-0.5">
+                                                            Kelas: <span className="text-slate-800">{editingItem.class}</span> • Mapel: <span className="text-indigo-600">{editingItem.subject}</span>
+                                                        </p>
                                                     </div>
-                                                )
-                                            })}
+                                                    <div className="flex flex-wrap gap-2 shrink-0">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                downloadSingleStudentAnalysisPdf({
+                                                                    result: editingItem,
+                                                                    subjectQuestions: verifyQuestions,
+                                                                    schoolData: currentActiveSchool,
+                                                                    studentNisn
+                                                                }).then(() => showToast('PDF Analisis Jawaban Siswa berhasil diunduh!', 'success'))
+                                                            }
+                                                            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                                                        >
+                                                            <Download size={14} /> Unduh PDF
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                downloadSingleStudentAnalysisExcel({
+                                                                    result: editingItem,
+                                                                    subjectQuestions: verifyQuestions,
+                                                                    schoolData: currentActiveSchool,
+                                                                    studentNisn,
+                                                                    loadSheetJS
+                                                                }).then(() => showToast('Excel Analisis Jawaban Siswa berhasil diunduh!', 'success'))
+                                                            }
+                                                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                                                        >
+                                                            <FileSpreadsheet size={14} /> Unduh Excel
+                                                        </button>
+                                                    </div>
+                                                </div>
+
+                                                {/* Kartu Ringkasan Jumlah Benar / Salah / Nilai */}
+                                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-slate-200/80 text-center">
+                                                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
+                                                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Jumlah Soal</span>
+                                                        <span className="text-lg font-black text-slate-800">{analysis.totalQuestions}</span>
+                                                    </div>
+                                                    <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200">
+                                                        <span className="text-[10px] font-bold text-emerald-700 uppercase block">Jawaban Benar</span>
+                                                        <span className="text-lg font-black text-emerald-700">
+                                                            {analysis.correctCount}
+                                                            {analysis.partialCount > 0 && <span className="text-xs font-bold text-amber-700 ml-1">(+{analysis.partialCount} Sebagian)</span>}
+                                                        </span>
+                                                    </div>
+                                                    <div className="p-2.5 bg-rose-50 rounded-xl border border-rose-200">
+                                                        <span className="text-[10px] font-bold text-rose-700 uppercase block">Jawaban Salah</span>
+                                                        <span className="text-lg font-black text-rose-700">{analysis.wrongCount}</span>
+                                                    </div>
+                                                    <div className="p-2.5 bg-indigo-50 rounded-xl border border-indigo-200">
+                                                        <span className="text-[10px] font-bold text-indigo-700 uppercase block">Skor Akhir</span>
+                                                        <span className="text-lg font-black text-indigo-700">{analysis.finalScore.toFixed(1)}</span>
+                                                        <span className="block text-[9px] font-semibold text-indigo-500">{analysis.earnedTotal}/{analysis.totalWeight} Poin</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            {/* Rincian Jawaban Per Nomor Soal */}
+                                            <div className="space-y-4">
+                                                {analysis.items.map((item) => {
+                                                    const badgeClass = item.status === 'correct'
+                                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                                        : item.status === 'partial'
+                                                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                                            : 'bg-rose-100 text-rose-800 border-rose-200';
+                                                    const badgeLabel = item.status === 'correct'
+                                                        ? '✓ BENAR'
+                                                        : item.status === 'partial'
+                                                            ? '◐ BENAR SEBAGIAN'
+                                                            : item.status === 'unanswered'
+                                                                ? '✕ TIDAK DIJAWAB'
+                                                                : '✕ SALAH';
+
+                                                    return (
+                                                        <div key={item.questionId} className="p-4 border border-slate-200 rounded-2xl space-y-3 bg-white shadow-2xs">
+                                                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                                                                <div className="flex items-center gap-2">
+                                                                    <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-black text-xs">
+                                                                        Soal #{item.number}
+                                                                    </span>
+                                                                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                                                                        {item.type}
+                                                                    </span>
+                                                                </div>
+                                                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${badgeClass}`}>
+                                                                    {badgeLabel} ({item.earned}/{item.weight} Poin)
+                                                                </span>
+                                                            </div>
+
+                                                            <p className="font-semibold text-slate-800 text-sm whitespace-pre-wrap">{item.displayPrompt}</p>
+
+                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                                                                <div className={`p-3 rounded-xl border ${item.status === 'correct' ? 'bg-emerald-50/60 border-emerald-200' : item.status === 'partial' ? 'bg-amber-50/60 border-amber-200' : 'bg-rose-50/60 border-rose-200'}`}>
+                                                                    <p className="font-extrabold uppercase tracking-wider text-[10px] text-slate-600 mb-1">Jawaban Siswa:</p>
+                                                                    <p className="text-slate-900 font-semibold whitespace-pre-wrap leading-relaxed">{item.studentAnswerDisplay}</p>
+                                                                </div>
+                                                                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                                                                    <p className="font-extrabold uppercase tracking-wider text-[10px] text-emerald-700 mb-1">Kunci Jawaban Benar:</p>
+                                                                    <p className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed">{item.correctKeyDisplay}</p>
+                                                                </div>
+                                                            </div>
+
+                                                            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                                                                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                                                    Poin Diperoleh (Maks: {item.weight})
+                                                                </label>
+                                                                <input
+                                                                    type="number"
+                                                                    step="0.01"
+                                                                    name={`score_${item.questionId}`}
+                                                                    defaultValue={item.earned}
+                                                                    max={item.weight}
+                                                                    min="0"
+                                                                    className="w-24 p-2 border border-slate-300 rounded-lg outline-none focus:border-indigo-500 font-bold text-center text-indigo-600 text-sm bg-white"
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
                                         </div>
-                                    </div>
-                                )}
+                                    );
+                                })()}
 
                                 <button className="w-full bg-indigo-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-md hover:bg-indigo-700 transition-colors mt-6">SIMPAN DATA</button>
                             </form>

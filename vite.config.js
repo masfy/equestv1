@@ -54,6 +54,9 @@ export default defineConfig({
             if (id.includes('firebase')) return 'firebase';
             if (id.includes('framer-motion')) return 'framer-motion';
             if (id.includes('lucide-react')) return 'icons';
+            if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('canvg')) return 'pdf-engine';
+            if (id.includes('jszip') || id.includes('pako')) return 'zip-engine';
+            if (id.includes('jsqr')) return 'qr-scanner';
             return 'vendor';
           }
         }
