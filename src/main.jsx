@@ -1,4 +1,4 @@
-import React, { Component, StrictMode, useState, Suspense, lazy } from 'react'
+import React, { Component, StrictMode, useState, useEffect, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import Landing from './pages/Landing.jsx'
@@ -56,6 +56,17 @@ class ErrorBoundary extends Component {
 
 function Root() {
   const [appView, setAppView] = useState(null);
+
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && window.screen?.orientation?.unlock) {
+        window.screen.orientation.unlock();
+      }
+    } catch (_) {
+      // Abaikan jika perangkat tidak mengunci orientasi
+    }
+  }, []);
+
   if (appView) {
     return (
       <Suspense fallback={

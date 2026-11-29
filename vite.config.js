@@ -10,13 +10,13 @@ export default defineConfig({
       registerType: 'prompt',
       includeAssets: ['favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'logo.png'],
       manifest: {
-        name: 'e-Quest CBTku - Ujian Sekolah Cerdas',
-        short_name: 'CBTku',
-        description: 'Aplikasi Ujian Berbasis Komputer & Smartphone Terpadu',
+        name: 'e-Quest - Smart CBT & TKA Platform',
+        short_name: 'e-Quest',
+        description: 'Ekosistem Ujian Digital Terintegrasi Berbasis AI & Standar TKA (HP, Tablet, Laptop & PID Ready)',
         theme_color: '#4f46e5',
         background_color: '#f8fafc',
         display: 'standalone',
-        orientation: 'portrait-primary',
+        orientation: 'any',
         start_url: '/',
         scope: '/',
         icons: [
