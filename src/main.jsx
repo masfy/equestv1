@@ -1,13 +1,10 @@
 import React, { Component, StrictMode, useState, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
-import { registerSW } from 'virtual:pwa-register'
 import './index.css'
 import Landing from './pages/Landing.jsx'
+import PwaUpdateBanner from './components/PwaUpdateBanner.jsx'
 
 const App = lazy(() => import('./App.jsx'));
-
-// Auto register PWA service worker with auto reload on update
-registerSW({ immediate: true })
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -77,6 +74,7 @@ function Root() {
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <ErrorBoundary>
+      <PwaUpdateBanner />
       <Root />
     </ErrorBoundary>
   </StrictMode>,

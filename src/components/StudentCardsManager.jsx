@@ -16,7 +16,6 @@ export default function StudentCardsManager({
     activeAcademicYear,
     activeSemester,
     onOpenPrintCollective,
-    onOpenPrintSingle,
     onNavigateSchoolSettings,
     canEditSchoolLogo = false,
     showToast
@@ -95,7 +94,7 @@ export default function StudentCardsManager({
                             </span>
                         </div>
                         <p className="text-xs sm:text-sm text-slate-500 font-medium mt-0.5">
-                            Cetak kartu login secara kolektif, unduh masing-masing kartu dalam bundel <strong>.ZIP</strong> per nama & kelas, atau unduh <strong>.PDF</strong> perorangan.
+                            Cetak kartu peserta secara <strong>kolektif</strong>, unduh masing-masing kartu dalam bundel <strong>.ZIP</strong> per nama & kelas, atau unduh <strong>.PDF</strong> perorangan.
                         </p>
                     </div>
                 </div>
@@ -245,7 +244,7 @@ export default function StudentCardsManager({
                                 <th className="p-3.5">Nama Peserta</th>
                                 <th className="p-3.5">Kelas</th>
                                 <th className="p-3.5">NISN & Sandi</th>
-                                <th className="p-3.5 text-right">Unduh / Cetak Perorangan</th>
+                                <th className="p-3.5 text-right">Unduh Kartu Perorangan</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -269,7 +268,7 @@ export default function StudentCardsManager({
                                             onClick={() => setPreviewStudentQr(st)}
                                             className="text-[10px] font-bold text-indigo-600 hover:underline inline-flex items-center gap-1 mt-0.5 cursor-pointer"
                                         >
-                                            <Eye size={11} /> Lihat Kartu & QR
+                                            <Eye size={11} /> Pratinjau Kartu & QR
                                         </button>
                                     </td>
                                     <td className="p-3.5">
@@ -293,15 +292,6 @@ export default function StudentCardsManager({
                                                 {downloadingId === st.id ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
                                                 <span>Unduh Kartu PDF</span>
                                             </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => onOpenPrintSingle(st, activityName)}
-                                                className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                                                title="Cetak Kartu Peserta Ini"
-                                            >
-                                                <Printer size={14} />
-                                                <span className="hidden sm:inline">Cetak</span>
-                                            </button>
                                         </div>
                                     </td>
                                 </tr>
@@ -314,11 +304,11 @@ export default function StudentCardsManager({
             {/* Modal Pratinjau Kartu & QR Code Perorangan */}
             {previewStudentQr && (
                 <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 animate-fade-in">
-                    <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-100">
+                    <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 border border-slate-100">
                         <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
                             <h3 className="font-extrabold text-base text-slate-900 flex items-center gap-2">
                                 <QrCode size={18} className="text-indigo-600" />
-                                Kartu QR Akun Peserta
+                                Pratinjau Kartu Peserta & QR Login
                             </h3>
                             <button
                                 type="button"
@@ -329,53 +319,67 @@ export default function StudentCardsManager({
                             </button>
                         </div>
 
-                        <div className="border-2 border-slate-800 rounded-2xl p-4 bg-slate-50/60 space-y-3">
-                            <div className="text-center border-b border-slate-200 pb-2.5">
-                                <p className="font-black text-xs uppercase text-slate-900">{schoolData?.name}</p>
-                                <p className="text-[10px] font-bold text-indigo-700 uppercase mt-0.5">{activityName}</p>
-                            </div>
-                            <div className="flex items-center justify-between gap-4">
-                                <div className="space-y-1.5 text-xs flex-1">
-                                    <div>
-                                        <span className="text-[10px] text-slate-400 font-bold uppercase block">Nama Peserta</span>
-                                        <span className="font-extrabold text-slate-900 text-sm">{previewStudentQr.name}</span>
-                                    </div>
-                                    <div>
-                                        <span className="text-[10px] text-slate-400 font-bold uppercase block">Kelas</span>
-                                        <span className="font-bold text-slate-700">{previewStudentQr.class}</span>
-                                    </div>
-                                    <div>
-                                        <span className="text-[10px] text-slate-400 font-bold uppercase block">NISN / Kata Sandi</span>
-                                        <span className="font-mono font-black text-indigo-700">{previewStudentQr.nisn || previewStudentQr.nis}</span>
-                                        <span className="text-slate-400 mx-1">•</span>
-                                        <span className="font-mono font-bold text-slate-800">{previewStudentQr.password}</span>
+                        {/* Desain identik dengan PDF Kartu Peserta */}
+                        <div className="border-2 border-slate-900 p-1 rounded-md bg-white">
+                            <div className="border border-slate-400 p-3.5 rounded-xs space-y-2.5">
+                                <div className="flex items-center gap-2.5 border-b border-slate-800 pb-2">
+                                    {schoolData?.schoolLogo && (
+                                        <img src={schoolData.schoolLogo} alt="Logo" className="w-10 h-10 object-contain shrink-0" />
+                                    )}
+                                    <div className="text-center flex-1">
+                                        <p className="text-[9px] font-bold uppercase text-slate-700 leading-tight">
+                                            {schoolData?.dinasPendidikan || 'DINAS PENDIDIKAN DAN KEBUDAYAAN'}
+                                        </p>
+                                        <p className="font-black text-xs uppercase text-slate-900 leading-tight mt-0.5">{schoolData?.name}</p>
+                                        <p className="text-[9px] text-slate-600 font-medium">
+                                            Tahun Pelajaran {schoolData?.academicYear || activeAcademicYear} • Semester {schoolData?.semester || activeSemester}
+                                        </p>
                                     </div>
                                 </div>
-                                <div className="p-2 bg-white rounded-2xl border border-indigo-200 shadow-xs text-center shrink-0">
-                                    <StudentQrImage student={previewStudentQr} schoolId={schoolData?.id || ''} className="w-28 h-28" />
-                                    <span className="text-[9px] font-extrabold text-indigo-700 uppercase block mt-1">Scan Login</span>
+
+                                <div className="bg-slate-800 text-white text-center py-1 px-2 rounded text-[10px] font-extrabold uppercase tracking-wide">
+                                    {activityName || 'KARTU PESERTA UJIAN CBT'}
                                 </div>
+
+                                <div className="flex items-center justify-between gap-3 pt-1">
+                                    <div className="space-y-1.5 text-xs flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="w-24 text-[10px] font-bold text-slate-500">Nama Peserta</span>
+                                            <span className="font-bold text-slate-900">: {previewStudentQr.name}</span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="w-24 text-[10px] font-bold text-slate-500">Kelas</span>
+                                            <span className="font-bold text-slate-900">: {previewStudentQr.class}</span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="w-24 text-[10px] font-bold text-slate-500">Username / NISN</span>
+                                            <span>: <code className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono font-black text-blue-800 text-xs">{previewStudentQr.nisn || previewStudentQr.nis}</code></span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="w-24 text-[10px] font-bold text-slate-500">Kata Sandi</span>
+                                            <span>: <code className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono font-black text-blue-800 text-xs">{previewStudentQr.password}</code></span>
+                                        </div>
+                                    </div>
+                                    <div className="p-2 bg-white rounded-xl border border-indigo-200 shadow-2xs text-center shrink-0">
+                                        <StudentQrImage student={previewStudentQr} schoolId={schoolData?.id || ''} className="w-24 h-24 mx-auto" />
+                                        <span className="text-[9px] font-extrabold text-indigo-700 uppercase block mt-1">SCAN QR LOGIN</span>
+                                        <span className="text-[8px] text-slate-400 block leading-none mt-0.5">Portal Siswa e-Quest</span>
+                                    </div>
+                                </div>
+
+                                <p className="text-[9px] italic text-slate-500 text-center border-t border-slate-200 pt-1.5">
+                                    Gunakan NISN & Kata Sandi atau Scan QR Code di atas pada halaman Portal Siswa untuk mulai ujian.
+                                </p>
                             </div>
                         </div>
 
-                        <div className="mt-5 flex gap-2.5">
+                        <div className="mt-5">
                             <button
                                 type="button"
                                 onClick={() => handleDownloadSinglePdf(previewStudentQr)}
-                                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                                className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                             >
-                                <Download size={15} /> Unduh PDF
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    const st = previewStudentQr;
-                                    setPreviewStudentQr(null);
-                                    onOpenPrintSingle(st, activityName);
-                                }}
-                                className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                            >
-                                <Printer size={15} /> Cetak Kartu
+                                <Download size={15} /> Unduh Kartu Peserta Ini (.PDF)
                             </button>
                         </div>
                     </div>

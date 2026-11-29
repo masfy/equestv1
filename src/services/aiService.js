@@ -170,6 +170,9 @@ export const normalizeExtractedQuestions = (parsedArray) => {
                 indicator: ind,
                 difficulty: dif,
                 weight: Number(m.weight || m.bobot) || 10,
+                capaianPembelajaran: String(m.capaianPembelajaran || m.cp || '').trim(),
+                tujuanPembelajaran: String(m.tujuanPembelajaran || m.tp || '').trim(),
+                tkaCompetency: String(m.tkaCompetency || m.kompetensiTka || m.kompetensi || '').trim(),
                 stimulusTitle: String(m.stimulusTitle || m.judulStimulus || '').trim(),
                 stimulusType: String(m.stimulusType || m.tipeStimulus || 'text').toLowerCase().trim(),
                 stimulusContent: String(m.stimulusContent || m.isiStimulus || m.wacana || '').trim()

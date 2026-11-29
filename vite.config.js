@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       includeAssets: ['favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'logo.png'],
       manifest: {
         name: 'e-Quest CBTku - Ujian Sekolah Cerdas',
@@ -41,8 +41,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,json}'],
-        clientsClaim: true,
-        skipWaiting: true
+        cleanupOutdatedCaches: true,
+        clientsClaim: true
       }
     })
   ],

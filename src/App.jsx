@@ -13,6 +13,11 @@ import {
     analyzeStudentResult
 } from './utils/examEngine';
 import {
+    detectJenjangFromContext,
+    getTkaFrameworkInfo,
+    buildTkaSystemInstruction
+} from './utils/tkaFramework';
+import {
     decodeStudentQrLoginPayload,
     downloadSingleStudentCardPdf,
     downloadSingleStudentAnalysisPdf,
@@ -655,59 +660,91 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                 </button>
             </div>
 
-            {/* KOP SURAT RESMI SEKOLAH (MURNI SESUAI SEKOLAH MASING-MASING) */}
-            <div className="border-b-[3px] border-double border-black pb-4 mb-6 flex items-center gap-5">
-                {activeLogo ? (
-                    <img src={activeLogo} alt={`Logo ${schoolData?.name}`} className="w-20 h-20 object-contain shrink-0" />
-                ) : (
-                    <div className="w-20 h-20 border border-dashed border-slate-300 rounded flex items-center justify-center text-[10px] font-bold text-slate-400 text-center p-1 print:hidden shrink-0">
-                        Belum Ada Logo
+            {/* KOP SURAT RESMI SEKOLAH (TAMPIL UNTUK DOKUMEN SELAIN KARTU KOLEKTIF KARENA TIAP KARTU MEMILIKI KOP SENDIRI) */}
+            {type !== 'kartu_login' && (
+                <div className="border-b-[3px] border-double border-black pb-4 mb-6 flex items-center gap-5">
+                    {activeLogo ? (
+                        <img src={activeLogo} alt={`Logo ${schoolData?.name}`} className="w-20 h-20 object-contain shrink-0" />
+                    ) : (
+                        <div className="w-20 h-20 border border-dashed border-slate-300 rounded flex items-center justify-center text-[10px] font-bold text-slate-400 text-center p-1 print:hidden shrink-0">
+                            Belum Ada Logo
+                        </div>
+                    )}
+                    <div className={`text-center flex-1 ${activeLogo ? 'pr-4 sm:pr-14' : ''}`}>
+                        {pemdaHeader && <h1 className="text-base font-bold uppercase tracking-wider leading-snug">{pemdaHeader}</h1>}
+                        <h2 className="text-lg font-bold uppercase tracking-wider leading-snug">{schoolData?.dinasPendidikan || "DINAS PENDIDIKAN DAN KEBUDAYAAN"}</h2>
+                        <h3 className="text-2xl font-black uppercase tracking-wide mt-0.5 leading-tight">{schoolData?.name || "SATUAN PENDIDIKAN"}</h3>
+                        {schoolData?.npsn && <p className="text-xs font-bold mt-0.5">NPSN: {schoolData.npsn}</p>}
+                        {schoolData?.address && <p className="text-xs mt-0.5 leading-relaxed">{schoolData.address}</p>}
                     </div>
-                )}
-                <div className={`text-center flex-1 ${activeLogo ? 'pr-4 sm:pr-14' : ''}`}>
-                    {pemdaHeader && <h1 className="text-base font-bold uppercase tracking-wider leading-snug">{pemdaHeader}</h1>}
-                    <h2 className="text-lg font-bold uppercase tracking-wider leading-snug">{schoolData?.dinasPendidikan || "DINAS PENDIDIKAN DAN KEBUDAYAAN"}</h2>
-                    <h3 className="text-2xl font-black uppercase tracking-wide mt-0.5 leading-tight">{schoolData?.name || "SATUAN PENDIDIKAN"}</h3>
-                    {schoolData?.npsn && <p className="text-xs font-bold mt-0.5">NPSN: {schoolData.npsn}</p>}
-                    {schoolData?.address && <p className="text-xs mt-0.5 leading-relaxed">{schoolData.address}</p>}
                 </div>
-            </div>
+            )}
 
             {type === 'kartu_login' && (
-                <div>
+                <div className="font-sans">
                     {(!data.students || data.students.length === 0) ? (
                         <div className="border border-black p-8 text-center text-sm font-bold">
                             Belum ada data murid pada kelas yang dipilih ({data.class || '-'}). Silakan tambahkan murid terlebih dahulu di menu Data Murid.
                         </div>
                     ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 print:grid-cols-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 print:grid-cols-2">
                             {data.students.map(s => (
-                                <div key={s.id} className="border-2 border-black rounded-lg p-4 relative print-avoid-break">
-                                    <div className="flex items-center gap-2.5 border-b-2 border-black pb-2 mb-3">
-                                        {activeLogo && (
-                                            <img src={activeLogo} alt="Logo" className="w-10 h-10 object-contain shrink-0" />
-                                        )}
-                                        <div className="text-center flex-1">
-                                            <h3 className="font-bold uppercase text-xs leading-tight">{schoolData?.name}</h3>
-                                            <p className="text-[10px] font-semibold">TP {schoolData?.academicYear || '2026/2027'} • Semester {schoolData?.semester || 'Ganjil'}</p>
+                                <div key={s.id} className="border-2 border-slate-900 p-1 rounded-sm bg-white relative print-avoid-break">
+                                    <div className="border border-slate-400 p-3.5 h-full flex flex-col justify-between">
+                                        <div>
+                                            {/* Header Kop Kartu (Identik Desain Unduh PDF) */}
+                                            <div className="flex items-center gap-2.5 border-b border-slate-800 pb-2 mb-2.5">
+                                                {activeLogo && (
+                                                    <img src={activeLogo} alt="Logo" className="w-10 h-10 object-contain shrink-0" />
+                                                )}
+                                                <div className="text-center flex-1">
+                                                    <p className="text-[9px] font-bold uppercase text-slate-800 leading-tight">
+                                                        {schoolData?.dinasPendidikan || 'DINAS PENDIDIKAN DAN KEBUDAYAAN'}
+                                                    </p>
+                                                    <h3 className="font-black uppercase text-xs text-slate-900 leading-tight mt-0.5">{schoolData?.name || 'SATUAN PENDIDIKAN'}</h3>
+                                                    <p className="text-[9px] text-slate-600 font-medium">
+                                                        Tahun Pelajaran {schoolData?.academicYear || '2026/2027'} • Semester {schoolData?.semester || 'Ganjil'}
+                                                    </p>
+                                                </div>
+                                            </div>
+
+                                            {/* Pita Judul Kegiatan */}
+                                            <div className="bg-slate-800 text-white text-center py-1 px-2 rounded text-[10px] font-extrabold uppercase tracking-wide mb-3">
+                                                {data.printForm?.activityName || 'KARTU PESERTA UJIAN CBT'}
+                                            </div>
+
+                                            {/* Isi Biodata & QR Login */}
+                                            <div className="flex items-center justify-between gap-3">
+                                                <div className="flex-1 space-y-1.5 text-[11px]">
+                                                    <div className="flex items-start">
+                                                        <span className="w-24 text-slate-600 font-bold shrink-0">Nama Peserta</span>
+                                                        <span className="font-bold text-slate-900 leading-snug">: {s.name}</span>
+                                                    </div>
+                                                    <div className="flex items-center">
+                                                        <span className="w-24 text-slate-600 font-bold shrink-0">Kelas</span>
+                                                        <span className="font-bold text-slate-900">: {s.class}</span>
+                                                    </div>
+                                                    <div className="flex items-center">
+                                                        <span className="w-24 text-slate-600 font-bold shrink-0">Username / NISN</span>
+                                                        <span>: <code className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono font-black text-blue-900 text-xs">{s.nisn || s.nis}</code></span>
+                                                    </div>
+                                                    <div className="flex items-center">
+                                                        <span className="w-24 text-slate-600 font-bold shrink-0">Kata Sandi</span>
+                                                        <span>: <code className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono font-black text-blue-900 text-xs">{s.password}</code></span>
+                                                    </div>
+                                                </div>
+
+                                                <div className="shrink-0 border border-indigo-200 rounded-lg p-1.5 text-center bg-white">
+                                                    <StudentQrImage student={s} schoolId={schoolData?.id || ''} className="w-20 h-20 mx-auto" />
+                                                    <span className="block text-[8px] font-extrabold uppercase tracking-wider text-indigo-800 mt-1">SCAN QR LOGIN</span>
+                                                    <span className="block text-[7px] text-slate-500 leading-none mt-0.5">Portal Siswa e-Quest</span>
+                                                </div>
+                                            </div>
                                         </div>
-                                    </div>
-                                    <p className="text-[11px] font-bold bg-black text-white text-center py-1 mb-2.5 uppercase tracking-wide">
-                                        {data.printForm?.activityName || 'KARTU PESERTA UJIAN CBT'}
-                                    </p>
-                                    <div className="flex items-center justify-between gap-3">
-                                        <table className="flex-1 text-xs font-bold">
-                                            <tbody>
-                                                <tr><td className="py-1 w-24">Nama Peserta</td><td>: {s.name}</td></tr>
-                                                <tr><td className="py-1">Kelas</td><td>: {s.class}</td></tr>
-                                                <tr><td className="py-1">NISN</td><td>: <span className="font-black text-sm font-mono">{s.nisn || s.nis}</span></td></tr>
-                                                <tr><td className="py-1">Password</td><td>: <span className="font-black text-sm font-mono">{s.password}</span></td></tr>
-                                            </tbody>
-                                        </table>
-                                        <div className="shrink-0 border border-black rounded p-1.5 text-center bg-white">
-                                            <StudentQrImage student={s} schoolId={schoolData?.id || ''} className="w-20 h-20" />
-                                            <span className="block text-[8px] font-sans font-extrabold uppercase tracking-wider mt-0.5">Scan QR Login</span>
-                                        </div>
+
+                                        <p className="text-[8.5px] italic text-slate-500 text-center border-t border-slate-200 pt-1.5 mt-3">
+                                            Gunakan NISN & Kata Sandi atau Scan QR Code di atas pada halaman Portal Siswa untuk mulai ujian.
+                                        </p>
                                     </div>
                                 </div>
                             ))}
@@ -716,54 +753,256 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                 </div>
             )}
 
-            {type === 'kisi-kisi' && (
-                <div>
-                    <h3 className="text-center text-lg font-bold underline mb-6 uppercase">KISI-KISI & BLUEPRINT SOAL TES KEMAMPUAN AKADEMIK (TKA)</h3>
-                    <div className="grid grid-cols-2 gap-4 mb-6 text-sm font-medium">
-                        <div>
-                            <p><span className="inline-block w-32">Satuan Pendidikan</span>: {schoolData?.name}</p>
-                            <p><span className="inline-block w-32">Mata Pelajaran</span>: {data.subjectName}</p>
-                            <p><span className="inline-block w-32">Kelas</span>: {data.class}</p>
+            {type === 'kisi-kisi' && (() => {
+                const cpHeader = data.capaianPembelajaran || (data.questions || []).find(q => q.capaianPembelajaran)?.capaianPembelajaran || '';
+                return (
+                    <div>
+                        <h3 className="text-center text-lg font-bold underline mb-6 uppercase">KISI-KISI & BLUEPRINT SOAL TES KEMAMPUAN AKADEMIK (TKA)</h3>
+                        <div className="grid grid-cols-2 gap-4 mb-4 text-sm font-medium">
+                            <div>
+                                <p><span className="inline-block w-36">Satuan Pendidikan</span>: {schoolData?.name}</p>
+                                <p><span className="inline-block w-36">Mata Pelajaran</span>: {data.subjectName}</p>
+                                <p><span className="inline-block w-36">Kelas</span>: {data.class}</p>
+                            </div>
+                            <div>
+                                <p><span className="inline-block w-36">Guru Penyusun</span>: {data.teacherName || schoolData?.adminName || '-'}</p>
+                                <p><span className="inline-block w-36">Tahun Pelajaran</span>: {tahunAjaranText}</p>
+                                <p><span className="inline-block w-36">Jumlah Soal</span>: {(data.questions || []).length} Butir</p>
+                            </div>
                         </div>
-                        <div>
-                            <p><span className="inline-block w-32">Guru Pengampu</span>: {data.teacherName || schoolData?.adminName || '-'}</p>
-                            <p><span className="inline-block w-32">Tahun Pelajaran</span>: {tahunAjaranText}</p>
-                            <p><span className="inline-block w-32">Jumlah Soal</span>: {(data.questions || []).length} Butir</p>
-                        </div>
-                    </div>
-                    <table className="w-full border-collapse border border-black text-sm text-left mb-10">
-                        <thead><tr className="bg-slate-100"><th className="border border-black p-2 text-center w-10">No</th><th className="border border-black p-2">Indikator / Pokok Materi Soal</th><th className="border border-black p-2 text-center w-28">Level Kognitif</th><th className="border border-black p-2 text-center w-28">Bentuk Soal</th><th className="border border-black p-2 text-center w-20">Bobot</th></tr></thead>
-                        <tbody>
-                            {(data.questions || []).length > 0 ? data.questions.map((q, i) => (
-                                <tr key={q.id || i} className="print-avoid-break">
-                                    <td className="border border-black p-2 text-center">{i + 1}</td>
-                                    <td className="border border-black p-2">{q.indicator || (q.text ? String(q.text).slice(0, 90) : "-")}</td>
-                                    <td className="border border-black p-2 text-center font-bold">{q.difficulty || "MOTS"}</td>
-                                    <td className="border border-black p-2 text-center uppercase text-xs font-semibold">{q.type}</td>
-                                    <td className="border border-black p-2 text-center">{q.weight || 10}</td>
+                        {cpHeader && (
+                            <div className="border border-black p-3 mb-5 text-xs leading-relaxed bg-slate-50">
+                                <strong>Capaian Pembelajaran (CP):</strong> {cpHeader}
+                            </div>
+                        )}
+                        <table className="w-full border-collapse border border-black text-xs sm:text-sm text-left mb-10">
+                            <thead>
+                                <tr className="bg-slate-100">
+                                    <th className="border border-black p-2 text-center w-10">No</th>
+                                    <th className="border border-black p-2 w-1/4">Tujuan Pembelajaran (TP)</th>
+                                    <th className="border border-black p-2">Indikator Butir Soal</th>
+                                    <th className="border border-black p-2 text-center w-36">Kompetensi / Level TKA</th>
+                                    <th className="border border-black p-2 text-center w-24">Bentuk Soal</th>
+                                    <th className="border border-black p-2 text-center w-16">Bobot</th>
                                 </tr>
-                            )) : (
-                                <tr><td colSpan="5" className="border border-black p-4 text-center">Belum ada butir soal untuk mata pelajaran ini.</td></tr>
-                            )}
-                        </tbody>
-                    </table>
-                    <div className="grid grid-cols-2 gap-8 text-center mt-10 print-avoid-break">
-                        <div>
-                            <p>Mengetahui,</p>
-                            <p>Kepala {schoolData?.name}</p>
-                            <div className="h-20"></div>
-                            <p className="font-bold underline">{schoolData?.kepsekName || '.......................................'}</p>
-                            <p>NIP. {schoolData?.kepsekNip || '-'}</p>
-                        </div>
-                        <div>
-                            <p>{tempatTtd}, {formatDate(data.date || new Date().toISOString())}</p>
-                            <p>Guru Pengampu</p>
-                            <div className="h-20"></div>
-                            <p className="font-bold underline">{data.teacherName || schoolData?.adminName || '.......................................'}</p>
+                            </thead>
+                            <tbody>
+                                {(data.questions || []).length > 0 ? data.questions.map((q, i) => (
+                                    <tr key={q.id || i} className="print-avoid-break">
+                                        <td className="border border-black p-2 text-center font-bold">{i + 1}</td>
+                                        <td className="border border-black p-2">{q.tujuanPembelajaran || '-'}</td>
+                                        <td className="border border-black p-2">{q.indicator || (q.text ? String(q.text).slice(0, 90) : "-")}</td>
+                                        <td className="border border-black p-2 text-center">
+                                            <div className="font-bold">{q.difficulty || "MOTS"}</div>
+                                            {q.tkaCompetency && <div className="text-[11px] italic mt-0.5">{q.tkaCompetency}</div>}
+                                        </td>
+                                        <td className="border border-black p-2 text-center uppercase text-xs font-semibold">{q.type}</td>
+                                        <td className="border border-black p-2 text-center">{q.weight || 10}</td>
+                                    </tr>
+                                )) : (
+                                    <tr><td colSpan="6" className="border border-black p-4 text-center">Belum ada butir soal untuk mata pelajaran ini.</td></tr>
+                                )}
+                            </tbody>
+                        </table>
+                        <div className="grid grid-cols-2 gap-8 text-center mt-10 print-avoid-break">
+                            <div>
+                                <p>Mengetahui,</p>
+                                <p>Kepala {schoolData?.name}</p>
+                                <div className="h-20"></div>
+                                <p className="font-bold underline">{schoolData?.kepsekName || '.......................................'}</p>
+                                <p>NIP. {schoolData?.kepsekNip || '-'}</p>
+                            </div>
+                            <div>
+                                <p>{tempatTtd}, {formatDate(data.date || new Date().toISOString())}</p>
+                                <p>Guru Penyusun</p>
+                                <div className="h-20"></div>
+                                <p className="font-bold underline">{data.teacherName || schoolData?.adminName || '.......................................'}</p>
+                            </div>
                         </div>
                     </div>
+                );
+            })()}
+
+            {type === 'kartu-soal' && (
+                <div>
+                    <h3 className="text-center text-lg font-bold underline mb-6 uppercase">DOKUMEN KARTU SOAL TES KEMAMPUAN AKADEMIK (TKA)</h3>
+                    {(data.questions || []).length === 0 ? (
+                        <div className="border border-black p-6 text-center text-sm font-bold">
+                            Belum ada butir soal untuk dicetak menjadi Kartu Soal.
+                        </div>
+                    ) : (
+                        <div className="space-y-8">
+                            {(data.questions || []).map((q, idx) => {
+                                const stimObj = (data.stimuli || []).find(st => String(st.id) === String(q.stimulusId));
+                                const dummyEval = evaluateQuestionAnswer(q, undefined);
+                                const boolInfo = String(q.type || '').toLowerCase() === 'boolean' ? extractBooleanStatements(q) : null;
+                                return (
+                                    <div key={q.id || idx} className="border-2 border-black print-avoid-break text-xs sm:text-sm">
+                                        <div className="bg-slate-100 border-b border-black p-2.5 font-bold text-center uppercase tracking-wide">
+                                            KARTU SOAL NOMOR {idx + 1} — {String(q.type || 'single').toUpperCase()}
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 border-b border-black">
+                                            <div className="p-2.5 sm:border-r border-black space-y-1">
+                                                <p><span className="inline-block w-36 font-bold">Satuan Pendidikan</span>: {schoolData?.name}</p>
+                                                <p><span className="inline-block w-36 font-bold">Mata Pelajaran</span>: {data.subjectName}</p>
+                                                <p><span className="inline-block w-36 font-bold">Kelas / Semester</span>: {data.class} / {schoolData?.semester || 'Ganjil'}</p>
+                                            </div>
+                                            <div className="p-2.5 space-y-1 border-t sm:border-t-0 border-black">
+                                                <p><span className="inline-block w-36 font-bold">Tahun Pelajaran</span>: {schoolData?.academicYear || '2026/2027'}</p>
+                                                <p><span className="inline-block w-36 font-bold">Level Kognitif / Bobot</span>: <strong>{q.difficulty || 'MOTS'}</strong> ({q.weight || 10} Poin)</p>
+                                                <p><span className="inline-block w-36 font-bold">Penyusun</span>: {data.teacherName || schoolData?.adminName || '-'}</p>
+                                            </div>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 border-b border-black">
+                                            <div className="p-2.5 sm:border-r border-black">
+                                                <p className="font-bold underline mb-1">Capaian & Tujuan Pembelajaran:</p>
+                                                {q.capaianPembelajaran && <p className="mb-1"><strong>CP:</strong> {q.capaianPembelajaran}</p>}
+                                                <p><strong>TP:</strong> {q.tujuanPembelajaran || data.capaianPembelajaran || '-'}</p>
+                                            </div>
+                                            <div className="p-2.5 border-t sm:border-t-0 border-black">
+                                                <p className="font-bold underline mb-1">Kompetensi TKA & Indikator Soal:</p>
+                                                {q.tkaCompetency && <p className="mb-1"><strong>Kompetensi TKA:</strong> {q.tkaCompetency}</p>}
+                                                <p><strong>Indikator:</strong> {q.indicator || '-'}</p>
+                                            </div>
+                                        </div>
+
+                                        {/* Stimulus & Rumusan Butir Soal */}
+                                        <div className="p-3 border-b border-black space-y-2.5">
+                                            <p className="font-bold underline">Rumusan Butir Soal:</p>
+                                            {stimObj && (
+                                                <div className="border border-dashed border-black p-2.5 bg-slate-50/70 space-y-1.5">
+                                                    <p className="font-bold text-xs uppercase">{stimObj.title}</p>
+                                                    {stimObj.imageUrl && <img src={stimObj.imageUrl} alt={stimObj.title} className="max-h-40 object-contain my-1" />}
+                                                    {Array.isArray(stimObj.tableData) && stimObj.tableData.length > 0 && (
+                                                        <table className="w-full border-collapse border border-black text-xs my-1">
+                                                            <tbody>
+                                                                {stimObj.tableData.map((r, ri) => (
+                                                                    <tr key={ri} className={ri === 0 ? 'font-bold bg-slate-100' : ''}>
+                                                                        {(Array.isArray(r) ? r : [r]).map((c, ci) => (
+                                                                            <td key={ci} className="border border-black p-1.5">{c}</td>
+                                                                        ))}
+                                                                    </tr>
+                                                                ))}
+                                                            </tbody>
+                                                        </table>
+                                                    )}
+                                                    {stimObj.content && <p className="whitespace-pre-wrap leading-relaxed">{stimObj.content}</p>}
+                                                </div>
+                                            )}
+
+                                            {q.image && <img src={q.image} alt="Gambar Soal" className="max-h-40 object-contain my-1" />}
+                                            <p className="whitespace-pre-wrap leading-relaxed font-medium">{boolInfo ? boolInfo.instructionText : q.text}</p>
+
+                                            {(q.type === 'single' || q.type === 'multiple') && Array.isArray(q.options) && (
+                                                <div className="pl-3 space-y-1 pt-1">
+                                                    {q.options.filter(Boolean).map((opt, oi) => (
+                                                        <p key={oi}>{String.fromCharCode(65 + oi)}. {opt}</p>
+                                                    ))}
+                                                </div>
+                                            )}
+
+                                            {boolInfo && (
+                                                <table className="w-full border-collapse border border-black text-xs mt-2">
+                                                    <thead>
+                                                        <tr className="bg-slate-100">
+                                                            <th className="border border-black p-1.5 w-10 text-center">No</th>
+                                                            <th className="border border-black p-1.5 text-left">Pernyataan</th>
+                                                            <th className="border border-black p-1.5 w-20 text-center">Benar</th>
+                                                            <th className="border border-black p-1.5 w-20 text-center">Salah</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        {boolInfo.statements.map((st, si) => (
+                                                            <tr key={si}>
+                                                                <td className="border border-black p-1.5 text-center">{si + 1}</td>
+                                                                <td className="border border-black p-1.5">{st.text}</td>
+                                                                <td className="border border-black p-1.5"></td>
+                                                                <td className="border border-black p-1.5"></td>
+                                                            </tr>
+                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                            )}
+                                        </div>
+
+                                        {/* Kunci Jawaban & Pedoman Penskoran */}
+                                        <div className="p-2.5 bg-slate-50">
+                                            <p className="font-bold">Kunci Jawaban / Pedoman Penskoran:</p>
+                                            <p className="whitespace-pre-wrap font-semibold mt-0.5">{dummyEval.correctKeyDisplay}</p>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
             )}
+
+            {type === 'proctor_attendance' && (() => {
+                const rawProctorNames = String(data.printForm?.pengawas || '')
+                    .split(/[,;\n]+/)
+                    .map(s => s.trim())
+                    .filter(Boolean);
+                const proctorRows = rawProctorNames.length > 0
+                    ? rawProctorNames.map((nm, idx) => ({ id: idx + 1, name: nm, room: data.class || '-' }))
+                    : (Array.isArray(data.teachers) && data.teachers.length > 0
+                        ? data.teachers.map((t, idx) => ({ id: t.id || idx + 1, name: t.name, room: t.assignedClass || data.class || '-' }))
+                        : Array.from({ length: 5 }, (_, idx) => ({ id: idx + 1, name: '', room: data.class || '-' })));
+
+                return (
+                    <div>
+                        <h3 className="text-center text-lg font-bold underline mb-6 uppercase">DAFTAR HADIR PENGAWAS RUANG UJIAN</h3>
+                        <div className="grid grid-cols-2 gap-4 mb-6 text-sm font-medium">
+                            <div>
+                                <p><span className="inline-block w-36">Kegiatan</span>: {data.printForm?.activityName || 'Ujian Berbasis Komputer'}</p>
+                                <p><span className="inline-block w-36">Mata Pelajaran</span>: {data.subjectName}</p>
+                                <p><span className="inline-block w-36">Ruang / Kelas</span>: {data.class}</p>
+                            </div>
+                            <div>
+                                <p><span className="inline-block w-36">Hari / Tanggal</span>: {getDayName(data.date)}, {formatDate(data.date)}</p>
+                                <p><span className="inline-block w-36">Waktu Ujian</span>: {data.printForm?.waktuMulai || '07:30'} s.d. {data.printForm?.waktuSelesai || '09:30'}</p>
+                                <p><span className="inline-block w-36">Tahun Pelajaran</span>: {tahunAjaranText}</p>
+                            </div>
+                        </div>
+                        <table className="w-full border-collapse border border-black text-sm mb-10">
+                            <thead>
+                                <tr className="bg-slate-100">
+                                    <th className="border border-black p-2.5 w-12 text-center">NO</th>
+                                    <th className="border border-black p-2.5">NAMA PENGAWAS RUANG</th>
+                                    <th className="border border-black p-2.5 w-36 text-center">RUANG / KELAS</th>
+                                    <th className="border border-black p-2.5 w-32 text-center">WAKTU</th>
+                                    <th className="border border-black p-2.5 w-44 text-center">TANDA TANGAN</th>
+                                    <th className="border border-black p-2.5 w-24 text-center">KET</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {proctorRows.map((p, idx) => (
+                                    <tr key={p.id} className="print-avoid-break">
+                                        <td className="border border-black p-3 text-center">{idx + 1}</td>
+                                        <td className="border border-black p-3 font-bold">{p.name || '............................................'}</td>
+                                        <td className="border border-black p-3 text-center">{p.room}</td>
+                                        <td className="border border-black p-3 text-center">{data.printForm?.waktuMulai || '07:30'} - {data.printForm?.waktuSelesai || '09:30'}</td>
+                                        <td className="border border-black p-3">
+                                            <div className={`text-xs text-slate-600 ${idx % 2 === 0 ? 'text-left pl-2' : 'text-center pl-8'}`}>{idx + 1}. ..............</div>
+                                        </td>
+                                        <td className="border border-black p-3"></td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                        <div className="grid grid-cols-2 gap-8 text-center mt-12 print-avoid-break">
+                            <div></div>
+                            <div>
+                                <p>{tempatTtd}, {formatDate(data.date)}</p>
+                                <p>Kepala {schoolData?.name}</p>
+                                <div className="h-20"></div>
+                                <p className="font-bold underline">{schoolData?.kepsekName || '.......................................'}</p>
+                                <p>NIP. {schoolData?.kepsekNip || '-'}</p>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
 
             {type === 'attendance' && (
                 <div>
@@ -1089,13 +1328,30 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [aiWizardOpen, setAiWizardOpen] = useState(false);
     const [aiStep, setAiStep] = useState(1);
     const [aiParams, setAiParams] = useState({
-        subject: '', topic: '', cptp: '',
-        semester: 'Ganjil', academicYear: '2025/2026',
+        subject: '',
+        jenjang: 'SD',
+        capaianPembelajaran: '',
+        tujuanPembelajaranList: [''],
+        semester: activeSemester,
+        academicYear: activeAcademicYear,
         counts: { single: 5, multiple: 0, boolean: 0, matching: 0, short: 0, essay: 0 },
         pcts: { lots: 20, mots: 50, hots: 30 }
     });
     const [aiLoading, setAiLoading] = useState(false);
     const [aiDrafts, setAiDrafts] = useState([]);
+
+    // Sinkronkan Tahun Pelajaran, Semester, & Jenjang aktif pada e-Quest AI Studio TKA saat sekolah aktif dimuat / berganti
+    useEffect(() => {
+        setAiParams(prev => ({
+            ...prev,
+            semester: activeSemester,
+            academicYear: activeAcademicYear,
+            jenjang: detectJenjangFromContext(
+                getMySubjects().find(s => String(s.id) === String(prev.subject)),
+                currentActiveSchool
+            )
+        }));
+    }, [activeAcademicYear, activeSemester, selectedSchoolId, currentActiveSchool?.name]);
 
     const handleDetectAiModels = async (keyToTest, autoNotify = true) => {
         const activeSId = getActiveSchoolId();
@@ -2562,52 +2818,82 @@ export default function App({ defaultLogin = 'student', onBack }) {
     };
 
     const generateAIQuestions = async () => {
-        if (!isAiWizardFormValid) return showToast("Lengkapi Mapel dan Topik Spesifik terlebih dahulu!", "error");
+        const cleanCp = String(aiParams.capaianPembelajaran || '').trim();
+        const validTpList = (aiParams.tujuanPembelajaranList || []).map(tp => String(tp || '').trim()).filter(Boolean);
+
+        if (!aiParams.subject || !cleanCp) {
+            return showToast("Pilih Mata Pelajaran dan isi Capaian Pembelajaran terlebih dahulu!", "error");
+        }
+        if (validTpList.length === 0) {
+            return showToast("Tambahkan minimal 1 Tujuan Pembelajaran!", "error");
+        }
         const totalPct = Number(aiParams.pcts.lots) + Number(aiParams.pcts.mots) + Number(aiParams.pcts.hots);
         if (totalPct !== 100) return showToast("Total persentase Kognitif harus tepat 100%!", "error");
 
         const totalQ = Object.values(aiParams.counts).reduce((a, b) => a + Number(b), 0);
         if (totalQ === 0) return showToast("Jumlah soal tidak boleh kosong!", "error");
 
-        if (!effectiveApiKey) return showToast("API Key Gemini belum diatur! Silakan masukkan API Key Anda di panel AI Wizard di bawah.", "error");
+        if (!effectiveApiKey) return showToast("API Key Gemini belum diatur! Silakan masukkan API Key Anda di panel AI Studio TKA.", "error");
 
         setAiLoading(true);
 
         const targetSem = aiParams.semester || activeSemester;
         const targetYear = aiParams.academicYear || activeAcademicYear;
         const subObj = getMySubjects().find(s => s.id === parseInt(aiParams.subject));
+        const activeJenjang = aiParams.jenjang || detectJenjangFromContext(subObj, currentActiveSchool);
+        const tkaRuleBlock = buildTkaSystemInstruction({
+            jenjang: activeJenjang,
+            subjectName: subObj?.name || '',
+            classLabel: subObj?.class || ''
+        });
+        const numberedTpText = validTpList.map((tp, i) => `TP ${i + 1}: ${tp}`).join('\n');
 
-        const promptText = `Anda adalah pembuat soal CBT profesional. Buatlah ${totalQ} butir soal ujian untuk mata pelajaran "${subObj?.name || 'Mata Pelajaran'}" (Kelas ${subObj?.class || ''}) pada Semester ${targetSem} Tahun Pelajaran ${targetYear} dengan topik: "${aiParams.topic}".
-${aiParams.cptp ? `Capaian / Tujuan Pembelajaran: ${aiParams.cptp}` : ''}
-Ketentuan:
+        const promptText = `Anda adalah Pakar Penyusun Soal Asesmen Nasional & Tes Kemampuan Akademik (TKA) resmi Kementerian Pendidikan.
+Susunlah tepat ${totalQ} butir soal asesmen terstandar TKA untuk:
+- Satuan Pendidikan: ${currentActiveSchool?.name || 'Sekolah'} (Jenjang ${activeJenjang})
+- Mata Pelajaran: "${subObj?.name || 'Mata Pelajaran'}" (Kelas ${subObj?.class || activeJenjang})
+- Tahun Pelajaran: ${targetYear} — Semester ${targetSem}
+- Capaian Pembelajaran (CP): "${cleanCp}"
+- Daftar Tujuan Pembelajaran (TP) yang WAJIB dibagi merata dan terstruktur pada butir-butir soal:
+${numberedTpText}
+
+${tkaRuleBlock}
+
+Ketentuan Distribusi Bentuk & Kognitif Soal:
 - Opsi Pilihan Ganda (single / multiple): Maksimal ${currentActiveSchool.optionCount || 5} opsi.
 - Jumlah Soal Pilihan Ganda (single): ${aiParams.counts.single}
 - Jumlah Soal PG Kompleks (multiple): ${aiParams.counts.multiple}
 - Jumlah Soal Benar/Salah (boolean): ${aiParams.counts.boolean} (Setiap soal boolean WAJIB berisi 3 pernyataan turunan di array "options", dan "correct" berisi kunci tiap pernyataan dipisah koma seperti "B,S,B")
 - Jumlah Soal Menjodohkan (matching): ${aiParams.counts.matching} (format correct wajib: "Premis 1 | Pasangan 1\\nPremis 2 | Pasangan 2\\nPremis 3 | Pasangan 3")
 - Jumlah Soal Isian Singkat (short): ${aiParams.counts.short}
-- Jumlah Soal Esai (essay): ${aiParams.counts.essay}
-- Proporsi Kesulitan: ${aiParams.pcts.lots}% LOTS, ${aiParams.pcts.mots}% MOTS, ${aiParams.pcts.hots}% HOTS.
+- Jumlah Soal Uraian/Esai (essay): ${aiParams.counts.essay}
+- Proporsi Level Kognitif TKA: ${aiParams.pcts.lots}% Level 1/LOTS, ${aiParams.pcts.mots}% Level 2/MOTS, ${aiParams.pcts.hots}% Level 3/HOTS.
 
-Format Output WAJIB berupa Array JSON murni (tanpa block code markdown) dengan struktur:
+Format Output WAJIB berupa Array JSON murni (tanpa blok markdown \`\`\`json) dengan struktur lengkap untuk Kisi-kisi & Kartu Soal TKA:
 [
-  { 
-    "type": "single|multiple|boolean|matching|short|essay", 
-    "text": "Pertanyaan lengkap atau instruksi soal", 
-    "options": ["Opsi A / Pernyataan 1", "Opsi B / Pernyataan 2"], 
-    "correct": "0", 
-    "difficulty": "LOTS", 
-    "weight": 10, 
-    "indicator": "Siswa dapat..." 
+  {
+    "type": "single|multiple|boolean|matching|short|essay",
+    "capaianPembelajaran": "${cleanCp.replace(/"/g, '\\"')}",
+    "tujuanPembelajaran": "TP 1: ...",
+    "tkaCompetency": "Kompetensi / Level & Proses Berpikir TKA yang diukur",
+    "indicator": "Disajikan wacana/konteks ..., peserta didik dapat ...",
+    "difficulty": "LOTS|MOTS|HOTS",
+    "weight": 10,
+    "stimulusTitle": "Judul Wacana / Tabel Kontekstual TKA (kosongkan jika tidak memakai wacana)",
+    "stimulusType": "text|table",
+    "stimulusContent": "Isi wacana kontekstual atau tabel dipisah | per kolom dan \\n per baris",
+    "text": "Pertanyaan lengkap tanpa nomor urut",
+    "options": ["Opsi A / Pernyataan 1", "Opsi B / Pernyataan 2"],
+    "correct": "0"
   }
 ]
-Perhatian: 
-- "correct" untuk single adalah index (String angka, misal "0").
+Aturan Kunci Jawaban:
+- "correct" untuk single adalah index angka string ("0" s/d "${(currentActiveSchool.optionCount || 5) - 1}").
 - "correct" untuk multiple adalah daftar index dipisah koma (misal "0,2").
-- "correct" untuk boolean adalah rangkaian "B" (Benar) dan "S" (Salah) dipisah koma sesuai jumlah pernyataan pada "options" (misal options berisi 3 pernyataan, maka correct "B,S,B").
-- "correct" untuk matching adalah pasangan "Pernyataan Kiri | Pasangan Kanan" dipisah baris baru (\\n), minimal 3 pasang.
-- "correct" untuk short/essay adalah langsung ketikkan teks kunci jawaban atau rubriknya.
-- Jangan gunakan formatting block \`\`\`json pada output, langsung array!`;
+- "correct" untuk boolean adalah rangkaian "B" dan "S" dipisah koma sesuai urutan pernyataan di "options" (misal "B,S,B").
+- "correct" untuk matching adalah pasangan "Pernyataan Kiri | Pasangan Kanan" dipisah baris baru (\\n).
+- "correct" untuk short/essay adalah kunci jawaban atau pedoman penskorannya.
+- Urutkan soal secara rapi berdasarkan urutan Tujuan Pembelajaran (TP 1, TP 2, dst.)!`;
 
         try {
             const { text: responseText, usedModel } = await aiService.generateContentSmart({
@@ -2620,6 +2906,8 @@ Perhatian:
             const normalized = normalizeExtractedQuestions(parsedQuestions);
             const mappedQuestions = normalized.map((m, idx) => ({
                 ...m,
+                capaianPembelajaran: m.capaianPembelajaran || cleanCp,
+                tujuanPembelajaran: m.tujuanPembelajaran || validTpList[idx % validTpList.length] || validTpList[0],
                 semester: targetSem,
                 academicYear: targetYear,
                 id: `draft_${Date.now()}_${idx}`
@@ -2627,10 +2915,10 @@ Perhatian:
 
             setAiDrafts(mappedQuestions);
             setAiStep(2);
-            showToast(`Berhasil men-generate ${mappedQuestions.length} soal via ${usedModel}!`, "success");
+            showToast(`e-Quest AI Studio TKA berhasil menyusun ${mappedQuestions.length} butir soal via ${usedModel}!`, "success");
         } catch (err) {
             console.error(err);
-            showToast("Gagal men-generate soal: " + err.message, "error");
+            showToast("Gagal men-generate soal TKA: " + err.message, "error");
         } finally {
             setAiLoading(false);
         }
@@ -2640,15 +2928,74 @@ Perhatian:
         const targetSem = aiParams.semester || activeSemester;
         const targetYear = aiParams.academicYear || activeAcademicYear;
         const curSchoolId = getActiveSchoolId();
-        const finalQuestions = aiDrafts.map(d => ({
-            ...d,
-            subjectId: parseInt(aiParams.subject),
-            semester: d.semester || targetSem,
-            academicYear: d.academicYear || targetYear,
-            schoolId: curSchoolId,
-            id: Date.now() + Math.random()
-        }));
-        setQuestions(prev => { const next = [...prev, ...finalQuestions]; updateGlobalState({ questions: next }); return next; }); setAiStep(3);
+        const subId = parseInt(aiParams.subject);
+        const baseTs = Date.now();
+
+        let nextStimuli = [...(Array.isArray(stimuli) ? stimuli : [])];
+        let createdStimCount = 0;
+
+        const parseTbl = (raw) =>
+            String(raw || '').trim().split('\n').filter(Boolean).map(r => (r.includes('|') ? r.split('|').map(c => c.trim()) : [r.trim()]));
+
+        const finalQuestions = aiDrafts.map((d, idx) => {
+            let linkedStimId = d.stimulusId || null;
+            const sTitle = String(d.stimulusTitle || '').trim();
+            const sBody = String(d.stimulusContent || '').trim();
+            if (!linkedStimId && (sTitle || sBody)) {
+                const effTitle = sTitle || `Stimulus TKA #${idx + 1}`;
+                const foundStim = nextStimuli.find(
+                    st =>
+                        (st.schoolId || masterSchoolId) === curSchoolId &&
+                        (!st.subjectId || st.subjectId === subId) &&
+                        String(st.title || '').toLowerCase().trim() === effTitle.toLowerCase()
+                );
+                if (foundStim) {
+                    linkedStimId = foundStim.id;
+                } else if (sBody) {
+                    const isTable = String(d.stimulusType || '').toLowerCase() === 'table';
+                    const newStim = {
+                        id: baseTs + 50000 + idx,
+                        title: effTitle,
+                        type: isTable ? 'table' : 'text',
+                        content: isTable ? '' : sBody,
+                        tableData: isTable ? parseTbl(sBody) : [],
+                        imageUrl: '',
+                        source: `e-Quest AI Studio TKA (${aiParams.jenjang || 'TKA'})`,
+                        subjectId: subId,
+                        createdAt: new Date().toISOString(),
+                        schoolId: curSchoolId
+                    };
+                    nextStimuli.push(newStim);
+                    linkedStimId = newStim.id;
+                    createdStimCount++;
+                }
+            }
+
+            const { stimulusTitle, stimulusType: _st, stimulusContent, ...restDraft } = d;
+            return {
+                ...restDraft,
+                subjectId: subId,
+                stimulusId: linkedStimId,
+                capaianPembelajaran: d.capaianPembelajaran || aiParams.capaianPembelajaran || '',
+                tujuanPembelajaran: d.tujuanPembelajaran || '',
+                tkaCompetency: d.tkaCompetency || '',
+                semester: d.semester || targetSem,
+                academicYear: d.academicYear || targetYear,
+                schoolId: curSchoolId,
+                id: baseTs + idx
+            };
+        });
+
+        if (createdStimCount > 0) {
+            setStimuli(nextStimuli);
+            updateGlobalState({ stimuli: nextStimuli });
+        }
+        setQuestions(prev => {
+            const next = [...prev, ...finalQuestions];
+            updateGlobalState({ questions: next });
+            return next;
+        });
+        setAiStep(3);
     };
 
     const handleAiOptionClick = (idx, oIdx, type) => {
@@ -2839,7 +3186,7 @@ Perhatian:
     };
 
     const handleOpenPrintPreview = (type) => {
-        if (!printForm.class) {
+        if (type !== 'proctor_attendance' && !printForm.class) {
             return showToast("Silakan pilih Kelas terlebih dahulu!", "error");
         }
         if (type !== 'kartu_login' && !printForm.date) {
@@ -2847,7 +3194,7 @@ Perhatian:
         }
         const activeSc = getActiveSchool();
         const myStudentsList = getMyStudents();
-        const classStudents = printForm.class === 'ALL'
+        const classStudents = (!printForm.class || printForm.class === 'ALL')
             ? myStudentsList
             : myStudentsList.filter(s => s.class === printForm.class);
         const mySubjects = getMySubjects();
@@ -2859,10 +3206,12 @@ Perhatian:
 
         setPrintData({
             type,
-            class: printForm.class === 'ALL' ? 'Semua Kelas' : printForm.class,
+            class: !printForm.class || printForm.class === 'ALL' ? 'Semua Kelas' : printForm.class,
             subjectName: selectedSubjObj?.name || printForm.subject || 'Semua Mata Pelajaran',
             date: printForm.date || new Date().toISOString().split('T')[0],
             students: classStudents,
+            teachers: getMyTeachers(),
+            stimuli: getMyStimuli(),
             teacherName: teacherName,
             questions: selectedSubjObj ? getMyQuestions().filter(q => String(q.subjectId) === String(selectedSubjObj.id)) : [],
             printForm: printForm
@@ -3284,7 +3633,12 @@ Aturan Penting:
         return { success: false, error: "Format file belum dipilih atau tidak sesuai." };
     };
 
-    const isAiWizardFormValid = aiParams.subject && aiParams.topic && !aiLoading && Object.values(aiParams.counts).reduce((a, b) => a + Number(b), 0) > 0;
+    const isAiWizardFormValid =
+        Boolean(aiParams.subject) &&
+        Boolean(String(aiParams.capaianPembelajaran || '').trim()) &&
+        (aiParams.tujuanPembelajaranList || []).some(tp => String(tp || '').trim() !== '') &&
+        !aiLoading &&
+        Object.values(aiParams.counts).reduce((a, b) => a + Number(b), 0) > 0;
     const totalAiKognitif = Number(aiParams.pcts.lots) + Number(aiParams.pcts.mots) + Number(aiParams.pcts.hots);
     const totalAiSoal = Object.values(aiParams.counts).reduce((a, b) => a + Number(b), 0);
 
@@ -3986,31 +4340,41 @@ Aturan Penting:
             <ConfirmModal isOpen={deleteConfig.isOpen} onClose={() => setDeleteConfig({ isOpen: false, type: '', id: null })} onConfirm={confirmDelete} title="Konfirmasi Hapus" message="Data yang dihapus tidak bisa dikembalikan." />
             <ImportModal isOpen={importModalConfig.isOpen} type={importModalConfig.type} showToast={showToast} onClose={() => setImportModalConfig({ isOpen: false, type: '' })} onImport={processImport} apiKey={effectiveApiKey} aiModel={effectiveAiModel || DEFAULT_AI_MODEL} onSaveInlineApiKey={handleQuickSaveApiKey} />
 
-            {/* AI WIZARD OVERLAY */}
+            {/* E-QUEST AI STUDIO TKA OVERLAY */}
             {aiWizardOpen && (
                 <div className="fixed inset-0 bg-slate-900/60 z-[9999] flex items-center justify-center p-4 sm:p-8 backdrop-blur-md animate-fade-in">
-                    <div className="bg-white w-full max-w-5xl h-[90vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-white/50 relative">
-                        <div className="bg-gradient-to-r from-fuchsia-600 to-purple-600 p-6 text-white flex justify-between items-center shrink-0 relative overflow-hidden">
+                    <div className="bg-white w-full max-w-5xl h-[92vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-white/50 relative">
+                        <div className="bg-gradient-to-r from-indigo-700 via-purple-700 to-fuchsia-600 p-6 text-white flex justify-between items-center shrink-0 relative overflow-hidden">
                             <div className="absolute right-0 top-0 opacity-10 scale-150 transform -translate-y-4"><BrainCircuit size={120} /></div>
                             <div className="relative z-10">
-                                <h2 className="text-xl font-bold flex items-center gap-2"><Sparkles size={20} className="text-fuchsia-300" /> AI Wizard Premium</h2>
-                                <p className="text-purple-100 text-xs font-medium mt-1">Otomatisasi pembuatan soal cerdas terintegrasi kurikulum.</p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <h2 className="text-xl sm:text-2xl font-black flex items-center gap-2 tracking-tight">
+                                        <Sparkles size={20} className="text-amber-300" /> e-Quest AI Studio TKA
+                                    </h2>
+                                    <span className="bg-white/20 backdrop-blur-xs text-white text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full border border-white/25">
+                                        Standardized TKA Assessment Engine
+                                    </span>
+                                </div>
+                                <p className="text-purple-100 text-xs font-medium mt-1">
+                                    Penyusunan otomatis Kisi-kisi, Stimulus, Butir Soal & Kartu Soal Terstandar Tes Kemampuan Akademik (SD & SMP).
+                                </p>
                             </div>
-                            <button onClick={() => setAiWizardOpen(false)} className="bg-white/20 p-2 rounded-full hover:bg-white/40 transition-colors relative z-10"><X size={20} /></button>
+                            <button onClick={() => setAiWizardOpen(false)} className="bg-white/20 p-2 rounded-full hover:bg-white/40 transition-colors relative z-10 cursor-pointer"><X size={20} /></button>
                         </div>
 
                         <div className="flex bg-slate-50 p-3 shrink-0 border-b border-slate-200">
-                            <div className={`flex-1 text-center font-bold tracking-wider uppercase text-[10px] border-b-[3px] pb-2 transition-all ${aiStep >= 1 ? 'border-fuchsia-500 text-fuchsia-700' : 'border-slate-200 text-slate-400'}`}>Langkah 1 <br /><span className="text-xs capitalize tracking-normal font-semibold mt-1 inline-block">Parameter Pembelajaran</span></div>
-                            <div className={`flex-1 text-center font-bold tracking-wider uppercase text-[10px] border-b-[3px] pb-2 transition-all ${aiStep >= 2 ? 'border-fuchsia-500 text-fuchsia-700' : 'border-slate-200 text-slate-400'}`}>Langkah 2 <br /><span className="text-xs capitalize tracking-normal font-semibold mt-1 inline-block">Review & Edit Kognitif</span></div>
-                            <div className={`flex-1 text-center font-bold tracking-wider uppercase text-[10px] border-b-[3px] pb-2 transition-all ${aiStep >= 3 ? 'border-fuchsia-500 text-fuchsia-700' : 'border-slate-200 text-slate-400'}`}>Langkah 3 <br /><span className="text-xs capitalize tracking-normal font-semibold mt-1 inline-block">Distribusi Soal</span></div>
+                            <div className={`flex-1 text-center font-bold tracking-wider uppercase text-[10px] border-b-[3px] pb-2 transition-all ${aiStep >= 1 ? 'border-indigo-600 text-indigo-700' : 'border-slate-200 text-slate-400'}`}>Langkah 1 <br /><span className="text-xs capitalize tracking-normal font-semibold mt-1 inline-block">CP, Tujuan Pembelajaran & TKA</span></div>
+                            <div className={`flex-1 text-center font-bold tracking-wider uppercase text-[10px] border-b-[3px] pb-2 transition-all ${aiStep >= 2 ? 'border-indigo-600 text-indigo-700' : 'border-slate-200 text-slate-400'}`}>Langkah 2 <br /><span className="text-xs capitalize tracking-normal font-semibold mt-1 inline-block">Review Soal, Stimulus & Kognitif</span></div>
+                            <div className={`flex-1 text-center font-bold tracking-wider uppercase text-[10px] border-b-[3px] pb-2 transition-all ${aiStep >= 3 ? 'border-indigo-600 text-indigo-700' : 'border-slate-200 text-slate-400'}`}>Langkah 3 <br /><span className="text-xs capitalize tracking-normal font-semibold mt-1 inline-block">Kisi-kisi & Kartu Soal TKA</span></div>
                         </div>
 
                         <div className="flex-1 overflow-y-auto p-6 bg-slate-50 no-scrollbar">
                             {aiStep === 1 && (
                                 <div className="max-w-4xl mx-auto space-y-6 animate-fade-in">
                                     <div className="text-center mb-6">
-                                        <div className="w-16 h-16 bg-fuchsia-100 text-fuchsia-600 rounded-2xl flex items-center justify-center mx-auto mb-3"><Settings size={32} /></div>
-                                        <h3 className="text-2xl font-bold text-slate-800">Tentukan Parameter & Distribusi</h3>
+                                        <div className="w-16 h-16 bg-indigo-100 text-indigo-600 rounded-2xl flex items-center justify-center mx-auto mb-3"><BrainCircuit size={32} /></div>
+                                        <h3 className="text-2xl font-extrabold text-slate-800">Rancang Asesmen Terstandar TKA</h3>
+                                        <p className="text-xs text-slate-500 font-medium mt-1">Susun soal, kisi-kisi, dan kartu soal terstruktur berdasarkan Capaian & Tujuan Pembelajaran.</p>
                                         {!effectiveApiKey && <p className="text-xs font-bold text-rose-500 mt-2 flex items-center justify-center gap-1"><AlertCircle size={14} />Peringatan: API Key Gemini belum diatur. Masukkan API Key di bawah untuk mulai membuat soal.</p>}
                                     </div>
 
@@ -4207,37 +4571,168 @@ Aturan Penting:
 
                                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                                         <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-5">
-                                            <h4 className="font-bold text-slate-700 border-b border-slate-100 pb-3 mb-4 flex items-center gap-2"><BookOpen size={18} /> Identitas Materi</h4>
-                                            <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Mapel Ampuan</label><select value={aiParams.subject} onChange={e => setAiParams({ ...aiParams, subject: e.target.value })} className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-fuchsia-400 bg-slate-50 font-semibold text-sm text-slate-700"><option value="">-- Pilih --</option>{getMySubjects().map(s => <option key={s.id} value={s.id}>{s.name} ({s.class})</option>)}</select></div>
+                                            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                                                <h4 className="font-bold text-slate-700 flex items-center gap-2"><BookOpen size={18} className="text-indigo-600" /> Kurikulum & Standar TKA</h4>
+                                                <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+                                                    {['SD', 'SMP'].map((lv) => (
+                                                        <button
+                                                            key={lv}
+                                                            type="button"
+                                                            onClick={() => setAiParams(prev => ({ ...prev, jenjang: lv }))}
+                                                            className={`px-3 py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer ${aiParams.jenjang === lv ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}
+                                                        >
+                                                            TKA {lv}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+
+                                            <div>
+                                                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Mata Pelajaran Ampuan</label>
+                                                <select
+                                                    value={aiParams.subject}
+                                                    onChange={e => {
+                                                        const chosenId = e.target.value;
+                                                        const chosenSub = getMySubjects().find(s => String(s.id) === String(chosenId));
+                                                        const autoJenjang = detectJenjangFromContext(chosenSub, currentActiveSchool);
+                                                        setAiParams(prev => ({
+                                                            ...prev,
+                                                            subject: chosenId,
+                                                            jenjang: autoJenjang,
+                                                            semester: activeSemester,
+                                                            academicYear: chosenSub?.academicYear || activeAcademicYear
+                                                        }));
+                                                    }}
+                                                    className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-indigo-500 bg-slate-50 font-semibold text-sm text-slate-700"
+                                                >
+                                                    <option value="">-- Pilih Mata Pelajaran --</option>
+                                                    {getMySubjects().map(s => <option key={s.id} value={s.id}>{s.name} ({s.class})</option>)}
+                                                </select>
+                                            </div>
 
                                             <div className="grid grid-cols-2 gap-3">
                                                 <div>
-                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Semester</label>
+                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Semester Aktif</label>
                                                     <select
                                                         value={aiParams.semester || activeSemester}
                                                         onChange={e => setAiParams({ ...aiParams, semester: e.target.value })}
-                                                        className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-fuchsia-400 bg-slate-50 font-semibold text-sm text-slate-700"
+                                                        className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-indigo-500 bg-slate-50 font-semibold text-sm text-slate-700"
                                                     >
                                                         <option value="Ganjil">Semester Ganjil</option>
                                                         <option value="Genap">Semester Genap</option>
                                                     </select>
                                                 </div>
                                                 <div>
-                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Tahun Pelajaran</label>
-                                                    <input
+                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Tahun Pelajaran Aktif</label>
+                                                    <select
                                                         value={aiParams.academicYear || activeAcademicYear}
                                                         onChange={e => setAiParams({ ...aiParams, academicYear: e.target.value })}
-                                                        placeholder="Contoh: 2025/2026"
-                                                        className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-fuchsia-400 bg-slate-50 font-medium text-sm text-slate-700"
-                                                    />
+                                                        className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-indigo-500 bg-indigo-50/60 font-bold text-sm text-indigo-800"
+                                                    >
+                                                        {Array.from(new Set([activeAcademicYear, ...availableClassYears])).filter(Boolean).map(yr => (
+                                                            <option key={yr} value={yr}>{yr} {yr === activeAcademicYear ? '(Aktif)' : ''}</option>
+                                                        ))}
+                                                    </select>
                                                 </div>
                                             </div>
 
-                                            <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Topik Spesifik</label><input value={aiParams.topic} onChange={e => setAiParams({ ...aiParams, topic: e.target.value })} placeholder="Contoh: Ekosistem Laut" className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-fuchsia-400 bg-slate-50 font-medium text-sm text-slate-700" /></div>
-                                            <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Capaian / Tujuan Pembelajaran (Opsional)</label><textarea value={aiParams.cptp} onChange={e => setAiParams({ ...aiParams, cptp: e.target.value })} placeholder="Tempelkan teks CP/TP dari RPP..." rows="3" className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-fuchsia-400 bg-slate-50 font-medium text-sm text-slate-700 leading-relaxed" /></div>
+                                            {/* Capaian Pembelajaran (Menggantikan Topik) */}
+                                            <div>
+                                                <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1.5 ml-1">
+                                                    Capaian Pembelajaran (CP) <span className="text-rose-500">*</span>
+                                                </label>
+                                                <textarea
+                                                    value={aiParams.capaianPembelajaran}
+                                                    onChange={e => setAiParams({ ...aiParams, capaianPembelajaran: e.target.value })}
+                                                    placeholder="Tuliskan atau tempel Capaian Pembelajaran (CP) sesuai fase / jenjang..."
+                                                    rows="3"
+                                                    className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-indigo-500 bg-slate-50 focus:bg-white font-medium text-sm text-slate-800 leading-relaxed"
+                                                />
+                                            </div>
+
+                                            {/* Daftar Tujuan Pembelajaran Dinamis (+ Tambah TP) */}
+                                            <div className="space-y-2.5">
+                                                <div className="flex items-center justify-between">
+                                                    <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider ml-1">
+                                                        Daftar Tujuan Pembelajaran (TP) <span className="text-rose-500">*</span>
+                                                    </label>
+                                                    <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full">
+                                                        {(aiParams.tujuanPembelajaranList || []).filter(t => String(t || '').trim()).length} TP Aktif
+                                                    </span>
+                                                </div>
+
+                                                {(aiParams.tujuanPembelajaranList || ['']).map((tpVal, tpIdx) => (
+                                                    <div key={tpIdx} className="flex items-start gap-2">
+                                                        <span className="px-2 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 font-extrabold text-[11px] shrink-0">
+                                                            TP {tpIdx + 1}
+                                                        </span>
+                                                        <input
+                                                            value={tpVal}
+                                                            onChange={(e) => {
+                                                                const next = [...(aiParams.tujuanPembelajaranList || [''])];
+                                                                next[tpIdx] = e.target.value;
+                                                                setAiParams({ ...aiParams, tujuanPembelajaranList: next });
+                                                            }}
+                                                            placeholder={`Rumusan Tujuan Pembelajaran ke-${tpIdx + 1}...`}
+                                                            className="flex-1 p-2.5 border border-slate-200 focus:border-indigo-500 rounded-xl bg-slate-50 focus:bg-white text-xs sm:text-sm font-medium text-slate-800 outline-none"
+                                                        />
+                                                        {(aiParams.tujuanPembelajaranList || []).length > 1 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    const next = (aiParams.tujuanPembelajaranList || []).filter((_, i) => i !== tpIdx);
+                                                                    setAiParams({ ...aiParams, tujuanPembelajaranList: next.length > 0 ? next : [''] });
+                                                                }}
+                                                                className="p-2.5 rounded-xl text-rose-500 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer shrink-0"
+                                                                title="Hapus Tujuan Pembelajaran ini"
+                                                            >
+                                                                <Trash2 size={15} />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                ))}
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setAiParams(prev => ({
+                                                            ...prev,
+                                                            tujuanPembelajaranList: [...(prev.tujuanPembelajaranList || ['']), '']
+                                                        }))
+                                                    }
+                                                    className="w-full py-2.5 rounded-xl border-2 border-dashed border-indigo-200 hover:border-indigo-400 bg-indigo-50/40 hover:bg-indigo-50 text-indigo-700 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                                                >
+                                                    <Plus size={15} /> Tambah Tujuan Pembelajaran
+                                                </button>
+                                            </div>
                                         </div>
 
                                         <div className="space-y-6">
+                                            {/* Kartu Informasi Standar Kompetensi TKA Aktif */}
+                                            {(() => {
+                                                const selSub = getMySubjects().find(s => String(s.id) === String(aiParams.subject));
+                                                const fwInfo = getTkaFrameworkInfo(aiParams.jenjang || 'SD', selSub?.name || '');
+                                                return (
+                                                    <div className="bg-gradient-to-br from-indigo-50 via-white to-purple-50 p-5 rounded-2xl border border-indigo-200/80 shadow-2xs space-y-2.5">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-[10px] font-extrabold uppercase tracking-wider bg-indigo-600 text-white px-2.5 py-0.5 rounded-full">
+                                                                {fwInfo.badge}
+                                                            </span>
+                                                            <span className="text-[10px] font-bold text-indigo-700">Otomatis Diterapkan</span>
+                                                        </div>
+                                                        <h5 className="font-extrabold text-sm text-slate-900">{fwInfo.title}</h5>
+                                                        <p className="text-xs text-slate-600 leading-relaxed">{fwInfo.summary}</p>
+                                                        <ul className="space-y-1 pt-1">
+                                                            {fwInfo.pillars.map((pil, pIdx) => (
+                                                                <li key={pIdx} className="text-[11px] text-indigo-950 font-medium flex items-start gap-1.5">
+                                                                    <CheckCircle size={13} className="text-emerald-600 shrink-0 mt-0.5" />
+                                                                    <span>{pil}</span>
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                );
+                                            })()}
                                             <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
                                                 <div className="flex justify-between items-center border-b border-slate-100 pb-3 mb-4">
                                                     <h4 className="font-bold text-slate-700 flex items-center gap-2"><Layers size={18} /> Komposisi Bentuk Soal</h4>
@@ -4267,51 +4762,77 @@ Aturan Penting:
                                         </div>
                                     </div>
 
-                                    <button type="button" onClick={generateAIQuestions} className="w-full max-w-lg mx-auto mt-6 block bg-gradient-to-r from-fuchsia-600 to-purple-600 text-white font-bold py-4 rounded-2xl shadow-md shadow-fuchsia-500/20 disabled:opacity-50 flex items-center justify-center gap-2 text-base hover:bg-fuchsia-700 transition-all hover:-translate-y-0.5">
-                                        {aiLoading ? <span className="flex items-center gap-2"><Loader2 className="animate-spin" size={20} /> Merumuskan Draf Soal...</span> : <span className="flex items-center gap-2"><BrainCircuit size={20} /> Generate Kecepatan AI</span>}
+                                    <button type="button" disabled={!isAiWizardFormValid} onClick={generateAIQuestions} className="w-full max-w-lg mx-auto mt-6 block bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 text-white font-extrabold py-4 rounded-2xl shadow-md shadow-indigo-500/25 disabled:opacity-50 flex items-center justify-center gap-2 text-base hover:opacity-95 transition-all hover:-translate-y-0.5 cursor-pointer">
+                                        {aiLoading ? <span className="flex items-center gap-2"><Loader2 className="animate-spin" size={20} /> Menyusun Paket Soal, Kisi-kisi & Kartu Soal TKA...</span> : <span className="flex items-center gap-2"><Sparkles size={20} /> Susun Soal Terstandar TKA Sekarang</span>}
                                     </button>
                                 </div>
                             )}
 
                             {aiStep === 2 && (
                                 <div className="max-w-4xl mx-auto animate-fade-in">
-                                    <div className="flex flex-col md:flex-row justify-between items-center bg-fuchsia-50 p-4 rounded-2xl border border-fuchsia-100 shadow-sm text-fuchsia-900 mb-6 gap-4">
+                                    <div className="flex flex-col md:flex-row justify-between items-center bg-indigo-50 p-4 rounded-2xl border border-indigo-100 shadow-sm text-indigo-950 mb-6 gap-4">
                                         <div>
-                                            <h3 className="text-lg font-bold flex items-center gap-2"><Sparkles className="text-fuchsia-500" size={18} /> Hasil Draf AI</h3>
-                                            <p className="text-xs font-medium opacity-80 mt-0.5">Tinjau, sesuaikan kognitif, dan edit redaksi.</p>
+                                            <h3 className="text-lg font-bold flex items-center gap-2"><Sparkles className="text-indigo-600" size={18} /> Review Paket Soal & Kartu Soal TKA</h3>
+                                            <p className="text-xs font-medium opacity-80 mt-0.5">Tinjau kesesuaian Tujuan Pembelajaran, Kompetensi TKA, Stimulus, dan Kunci Jawaban.</p>
                                         </div>
                                         <div className="flex gap-3">
-                                            <div className="bg-white px-4 py-2 rounded-xl shadow-sm border border-fuchsia-100"><p className="text-[9px] font-bold text-fuchsia-400 uppercase tracking-wider">Total Soal</p><p className="text-lg font-bold leading-none mt-0.5">{aiDrafts.length}</p></div>
-                                            <div className="bg-white px-4 py-2 rounded-xl shadow-sm border border-fuchsia-100"><p className="text-[9px] font-bold text-fuchsia-400 uppercase tracking-wider">Est. Bobot</p><p className="text-lg font-bold leading-none mt-0.5">{aiDrafts.reduce((a, c) => a + (Number(c.weight) || 0), 0)}</p></div>
+                                            <div className="bg-white px-4 py-2 rounded-xl shadow-sm border border-indigo-100"><p className="text-[9px] font-bold text-indigo-500 uppercase tracking-wider">Total Soal</p><p className="text-lg font-bold leading-none mt-0.5">{aiDrafts.length}</p></div>
+                                            <div className="bg-white px-4 py-2 rounded-xl shadow-sm border border-indigo-100"><p className="text-[9px] font-bold text-indigo-500 uppercase tracking-wider">Est. Bobot</p><p className="text-lg font-bold leading-none mt-0.5">{aiDrafts.reduce((a, c) => a + (Number(c.weight) || 0), 0)}</p></div>
                                         </div>
                                     </div>
 
                                     <div className="space-y-5">
                                         {aiDrafts.map((draft, idx) => (
-                                            <div key={idx} className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5 relative overflow-hidden">
+                                            <div key={idx} className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 relative overflow-hidden">
                                                 <div className="absolute top-0 right-0 flex">
                                                     <div className="bg-slate-200 px-3 py-1.5 text-[10px] font-bold text-slate-600 uppercase tracking-widest">{draft.type}</div>
                                                     <div className="bg-indigo-100 px-4 py-1.5 rounded-bl-2xl text-[10px] font-black text-indigo-700">SOAL {idx + 1}</div>
                                                 </div>
 
-                                                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 mt-4">
-                                                    <div className="col-span-12 md:col-span-3">
+                                                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mt-4">
+                                                    <div className="col-span-12 md:col-span-6">
+                                                        <label className="text-[10px] font-bold text-indigo-600 uppercase tracking-wider block mb-1">Tujuan Pembelajaran (TP)</label>
+                                                        <input value={draft.tujuanPembelajaran || ''} onChange={(e) => handleAiFieldChange(idx, 'tujuanPembelajaran', e.target.value)} className="w-full p-2.5 border border-indigo-200 rounded-lg text-xs font-semibold bg-indigo-50/50 text-indigo-950 outline-none focus:border-indigo-500" />
+                                                    </div>
+                                                    <div className="col-span-12 md:col-span-6">
+                                                        <label className="text-[10px] font-bold text-purple-600 uppercase tracking-wider block mb-1">Kompetensi / Proses Berpikir TKA</label>
+                                                        <input value={draft.tkaCompetency || ''} onChange={(e) => handleAiFieldChange(idx, 'tkaCompetency', e.target.value)} className="w-full p-2.5 border border-purple-200 rounded-lg text-xs font-semibold bg-purple-50/50 text-purple-950 outline-none focus:border-purple-500" />
+                                                    </div>
+                                                    <div className="col-span-6 md:col-span-3">
                                                         <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Level Kognitif</label>
-                                                        <select value={draft.difficulty} onChange={(e) => handleAiFieldChange(idx, 'difficulty', e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-lg text-xs font-semibold bg-slate-50 text-slate-700 focus:border-fuchsia-400 outline-none">
-                                                            <option value="LOTS">LOTS</option>
-                                                            <option value="MOTS">MOTS</option>
-                                                            <option value="HOTS">HOTS</option>
+                                                        <select value={draft.difficulty} onChange={(e) => handleAiFieldChange(idx, 'difficulty', e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-lg text-xs font-semibold bg-slate-50 text-slate-700 focus:border-indigo-400 outline-none">
+                                                            <option value="LOTS">LOTS (Level 1)</option>
+                                                            <option value="MOTS">MOTS (Level 2)</option>
+                                                            <option value="HOTS">HOTS (Level 3)</option>
                                                         </select>
                                                     </div>
-                                                    <div className="col-span-12 md:col-span-2">
+                                                    <div className="col-span-6 md:col-span-2">
                                                         <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Bobot Poin</label>
-                                                        <input type="number" value={draft.weight} onChange={(e) => handleAiFieldChange(idx, 'weight', e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-lg text-xs font-bold bg-slate-50 text-center focus:border-fuchsia-400 outline-none text-fuchsia-600" />
+                                                        <input type="number" value={draft.weight} onChange={(e) => handleAiFieldChange(idx, 'weight', e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-lg text-xs font-bold bg-slate-50 text-center focus:border-indigo-400 outline-none text-indigo-600" />
                                                     </div>
                                                     <div className="col-span-12 md:col-span-7">
-                                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Indikator Kisi-kisi</label>
-                                                        <input value={draft.indicator} onChange={(e) => handleAiFieldChange(idx, 'indicator', e.target.value)} className="w-full p-2.5 border border-yellow-200 rounded-lg text-xs bg-yellow-50 text-yellow-800 font-medium focus:border-yellow-400 outline-none" />
+                                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Indikator Butir Soal</label>
+                                                        <input value={draft.indicator} onChange={(e) => handleAiFieldChange(idx, 'indicator', e.target.value)} className="w-full p-2.5 border border-amber-200 rounded-lg text-xs bg-amber-50/70 text-amber-900 font-medium focus:border-amber-400 outline-none" />
                                                     </div>
                                                 </div>
+
+                                                {(draft.stimulusTitle || draft.stimulusContent) && (
+                                                    <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200 space-y-2">
+                                                        <label className="text-[10px] font-extrabold text-amber-800 uppercase tracking-wider block">Stimulus TKA (Wacana / Tabel Data)</label>
+                                                        <input
+                                                            value={draft.stimulusTitle || ''}
+                                                            onChange={(e) => handleAiFieldChange(idx, 'stimulusTitle', e.target.value)}
+                                                            placeholder="Judul Stimulus..."
+                                                            className="w-full p-2 bg-white border border-amber-200 rounded-lg text-xs font-bold text-slate-800 outline-none"
+                                                        />
+                                                        <textarea
+                                                            value={draft.stimulusContent || ''}
+                                                            onChange={(e) => handleAiFieldChange(idx, 'stimulusContent', e.target.value)}
+                                                            rows="3"
+                                                            className="w-full p-2.5 bg-white border border-amber-200 rounded-lg text-xs text-slate-700 outline-none leading-relaxed"
+                                                        />
+                                                    </div>
+                                                )}
 
                                                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-100">
                                                     <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-2">Redaksi Pertanyaan</label>
@@ -4403,23 +4924,44 @@ Aturan Penting:
                             )}
 
                             {aiStep === 3 && (
-                                <div className="flex flex-col items-center justify-center h-full space-y-5 text-center py-16 animate-fade-in">
+                                <div className="flex flex-col items-center justify-center h-full space-y-5 text-center py-12 animate-fade-in">
                                     <div className="w-24 h-24 bg-emerald-100 text-emerald-500 rounded-2xl flex items-center justify-center mb-2"><CheckSquare size={48} /></div>
-                                    <h2 className="text-3xl font-bold text-slate-800 tracking-tight">Terintegrasi!</h2>
-                                    <p className="text-slate-500 text-sm max-w-sm font-medium leading-relaxed">Seluruh soal beserta bobot nilai dan matriks kisi-kisi telah disimpan ke Database.</p>
-                                    <div className="flex gap-3 mt-6">
-                                        <button onClick={() => { setAiWizardOpen(false); setAdminMenu('questions'); }} className="bg-white border border-slate-200 text-slate-600 px-5 py-2.5 rounded-xl font-semibold text-sm hover:bg-slate-50 shadow-sm transition-all">Tutup Wizard</button>
+                                    <h2 className="text-3xl font-extrabold text-slate-800 tracking-tight">Paket Soal TKA Tersimpan!</h2>
+                                    <p className="text-slate-500 text-sm max-w-md font-medium leading-relaxed">
+                                        Seluruh butir soal, stimulus wacana/tabel, matriks <strong>Kisi-kisi</strong>, dan <strong>Kartu Soal TKA</strong> telah tersusun rapi berdasarkan Tujuan Pembelajaran.
+                                    </p>
+                                    <div className="flex flex-wrap justify-center gap-3 mt-6">
+                                        <button onClick={() => { setAiWizardOpen(false); setAdminMenu('questions'); }} className="bg-white border border-slate-200 text-slate-700 px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-slate-50 shadow-sm transition-all cursor-pointer">
+                                            Tutup Studio
+                                        </button>
                                         <button onClick={() => {
+                                            const subObj = getMySubjects().find(s => s.id === parseInt(aiParams.subject));
                                             setAiWizardOpen(false);
                                             setPrintData({
                                                 type: 'kisi-kisi',
-                                                class: getMySubjects().find(s => s.id === parseInt(aiParams.subject))?.class,
-                                                subjectName: getMySubjects().find(s => s.id === parseInt(aiParams.subject))?.name,
-                                                teacherName: currentUser.name,
+                                                class: subObj?.class,
+                                                subjectName: subObj?.name,
+                                                capaianPembelajaran: aiParams.capaianPembelajaran,
+                                                teacherName: currentUser?.name,
                                                 questions: getMyQuestions().filter(q => q.subjectId === parseInt(aiParams.subject))
                                             });
-                                        }} className="bg-indigo-600 text-white px-5 py-2.5 rounded-xl font-semibold flex items-center gap-2 shadow-sm hover:bg-indigo-700 transition-all text-sm">
-                                            <FileSpreadsheet size={16} /> Lihat Kisi-kisi
+                                        }} className="bg-indigo-600 text-white px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-sm hover:bg-indigo-700 transition-all text-sm cursor-pointer">
+                                            <FileSpreadsheet size={16} /> Cetak Kisi-kisi TKA
+                                        </button>
+                                        <button onClick={() => {
+                                            const subObj = getMySubjects().find(s => s.id === parseInt(aiParams.subject));
+                                            setAiWizardOpen(false);
+                                            setPrintData({
+                                                type: 'kartu-soal',
+                                                class: subObj?.class,
+                                                subjectName: subObj?.name,
+                                                capaianPembelajaran: aiParams.capaianPembelajaran,
+                                                teacherName: currentUser?.name,
+                                                stimuli: getMyStimuli(),
+                                                questions: getMyQuestions().filter(q => q.subjectId === parseInt(aiParams.subject))
+                                            });
+                                        }} className="bg-emerald-600 text-white px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-sm hover:bg-emerald-700 transition-all text-sm cursor-pointer">
+                                            <FileText size={16} /> Cetak Kartu Soal TKA
                                         </button>
                                     </div>
                                 </div>
@@ -5861,10 +6403,18 @@ Aturan Penting:
                                         <p className="text-slate-500 font-medium text-xs">Pilih mata pelajaran untuk menyusun stimulus TKA, soal, dan kisi-kisi asesmen.</p>
                                     </div>
                                     <button
-                                        onClick={() => { setAiStep(1); setAiWizardOpen(true); }}
-                                        className="w-full sm:w-auto bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:from-fuchsia-700 hover:to-purple-700 text-white px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex gap-2 items-center justify-center shadow-md hover:shadow-lg transition-all shrink-0 cursor-pointer active:scale-95"
+                                        onClick={() => {
+                                            setAiParams(prev => ({
+                                                ...prev,
+                                                semester: activeSemester,
+                                                academicYear: activeAcademicYear
+                                            }));
+                                            setAiStep(1);
+                                            setAiWizardOpen(true);
+                                        }}
+                                        className="w-full sm:w-auto bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 hover:opacity-95 text-white px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex gap-2 items-center justify-center shadow-md hover:shadow-lg transition-all shrink-0 cursor-pointer active:scale-95"
                                     >
-                                        <BrainCircuit size={17} /> AI Wizard Generator
+                                        <Sparkles size={17} /> e-Quest AI Studio TKA
                                     </button>
                                 </div>
 
@@ -5966,10 +6516,22 @@ Aturan Penting:
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                                         <button
-                                            onClick={() => { setPrintData({ type: 'kisi-kisi', class: selectedSubjectForQuestions.class, subjectName: selectedSubjectForQuestions.name, teacherName: currentUser.name, questions: getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && (questionSemesterFilter === 'all' || (q.semester || activeSemester).toLowerCase() === (questionSemesterFilter === 'active' ? activeSemester : questionSemesterFilter).toLowerCase())) }) }}
+                                            onClick={() => {
+                                                const filteredQs = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && (questionSemesterFilter === 'all' || (q.semester || activeSemester).toLowerCase() === (questionSemesterFilter === 'active' ? activeSemester : questionSemesterFilter).toLowerCase()));
+                                                setPrintData({ type: 'kisi-kisi', class: selectedSubjectForQuestions.class, subjectName: selectedSubjectForQuestions.name, teacherName: currentUser.name, questions: filteredQs });
+                                            }}
                                             className="flex-1 sm:flex-none bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                                         >
                                             <FileSpreadsheet size={15} /> Kisi-kisi
+                                        </button>
+                                        <button
+                                            onClick={() => {
+                                                const filteredQs = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && (questionSemesterFilter === 'all' || (q.semester || activeSemester).toLowerCase() === (questionSemesterFilter === 'active' ? activeSemester : questionSemesterFilter).toLowerCase()));
+                                                setPrintData({ type: 'kartu-soal', class: selectedSubjectForQuestions.class, subjectName: selectedSubjectForQuestions.name, teacherName: currentUser.name, stimuli: getMyStimuli(), questions: filteredQs });
+                                            }}
+                                            className="flex-1 sm:flex-none bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                                        >
+                                            <FileText size={15} /> Kartu Soal
                                         </button>
                                         {getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id).length > 0 && (
                                             <button
@@ -6417,18 +6979,6 @@ Aturan Penting:
                                     printForm: { ...printForm, activityName: activityTitle || 'KARTU PESERTA UJIAN CBT' }
                                 });
                             }}
-                            onOpenPrintSingle={(singleStudent, activityTitle) => {
-                                setPrintData({
-                                    type: 'kartu_login',
-                                    class: singleStudent.class,
-                                    subjectName: 'Semua Mata Pelajaran',
-                                    date: new Date().toISOString().split('T')[0],
-                                    students: [singleStudent],
-                                    teacherName: currentUser?.name || currentActiveSchool.adminName,
-                                    questions: [],
-                                    printForm: { ...printForm, activityName: activityTitle || 'KARTU PESERTA UJIAN CBT' }
-                                });
-                            }}
                         />
                     )}
 
@@ -6766,13 +7316,13 @@ Aturan Penting:
                         </div>
                     )}
 
-                    {/* ADMINISTRASI CETAK (ADMIN & GURU) */}
+                    {/* ADMINISTRASI CETAK (HANYA DAFTAR HADIR PESERTA, DAFTAR HADIR PENGAWAS, & BERITA ACARA) */}
                     {adminMenu === 'documents' && (role === 'admin' || role === 'guru') && (
                         <div className="bg-white rounded-2xl sm:rounded-3xl shadow-sm border border-slate-100 p-4 sm:p-8 animate-fade-in space-y-6 max-w-4xl mx-auto">
                             <div className="text-center mb-2 border-b border-slate-100 pb-6">
                                 <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center mx-auto mb-3"><ClipboardList size={28} /></div>
-                                <h2 className="text-xl sm:text-2xl font-bold text-slate-800 tracking-tight">Administrasi Pelaksanaan</h2>
-                                <p className="text-slate-500 font-medium mt-1 text-xs sm:text-sm">Pusat cetak Daftar Hadir, Berita Acara & Kartu Login Ujian</p>
+                                <h2 className="text-xl sm:text-2xl font-bold text-slate-800 tracking-tight">Administrasi Pelaksanaan Ujian</h2>
+                                <p className="text-slate-500 font-medium mt-1 text-xs sm:text-sm">Pusat cetak Daftar Hadir Peserta, Daftar Hadir Pengawas & Berita Acara Pelaksanaan</p>
                             </div>
 
                             {/* INFO KOP CETAK SEKOLAH AKTIF */}
@@ -6826,7 +7376,7 @@ Aturan Penting:
                                         </select>
                                     </div>
                                     <div>
-                                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Pilih Mata Pelajaran <span className="text-slate-400 font-normal">(Opsional u/ Kartu)</span></label>
+                                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Pilih Mata Pelajaran</label>
                                         <select
                                             className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm"
                                             value={printForm.subject}
@@ -6844,7 +7394,7 @@ Aturan Penting:
                                     <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Tanggal Pelaksanaan</label><div className="relative"><Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-indigo-400" size={18} /><input type="date" className="w-full pl-10 p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.date} onChange={(e) => setPrintForm({ ...printForm, date: e.target.value })} /></div></div>
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
-                                    <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Nama Pengawas Ruang</label><input type="text" placeholder="Masukkan nama pengawas" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.pengawas} onChange={(e) => setPrintForm({ ...printForm, pengawas: e.target.value })} /></div>
+                                    <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Nama Pengawas Ruang <span className="text-slate-400 font-normal">(Pisahkan koma jika &gt;1)</span></label><input type="text" placeholder="Contoh: Budi Santoso, S.Pd., Siti Aminah, S.Pd." className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.pengawas} onChange={(e) => setPrintForm({ ...printForm, pengawas: e.target.value })} /></div>
                                     <div className="grid grid-cols-2 gap-3">
                                         <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Jam Mulai</label><input type="time" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.waktuMulai} onChange={(e) => setPrintForm({ ...printForm, waktuMulai: e.target.value })} /></div>
                                         <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Jam Selesai</label><input type="time" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.waktuSelesai} onChange={(e) => setPrintForm({ ...printForm, waktuSelesai: e.target.value })} /></div>
@@ -6861,9 +7411,9 @@ Aturan Penting:
                                 </div>
 
                                 <div className="pt-5 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-                                    <button type="button" onClick={() => handleOpenPrintPreview('attendance')} className="bg-indigo-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-indigo-700 shadow-sm transition-all cursor-pointer"><ClipboardList size={22} /> Cetak Daftar Hadir</button>
+                                    <button type="button" onClick={() => handleOpenPrintPreview('attendance')} className="bg-indigo-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-indigo-700 shadow-sm transition-all cursor-pointer"><ClipboardList size={22} /> Cetak Daftar Hadir Peserta</button>
+                                    <button type="button" onClick={() => handleOpenPrintPreview('proctor_attendance')} className="bg-amber-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-amber-700 shadow-sm transition-all cursor-pointer"><UserCog size={22} /> Cetak Daftar Hadir Pengawas</button>
                                     <button type="button" onClick={() => handleOpenPrintPreview('report')} className="bg-emerald-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-emerald-700 shadow-sm transition-all cursor-pointer"><FileText size={22} /> Cetak Berita Acara</button>
-                                    <button type="button" onClick={() => setAdminMenu('student_cards')} className="bg-fuchsia-600 text-white p-3.5 sm:p-4 rounded-xl font-bold text-sm flex flex-col items-center justify-center gap-2 hover:bg-fuchsia-700 shadow-sm transition-all cursor-pointer"><QrCode size={22} /> Menu Kartu & QR (.ZIP/PDF)</button>
                                 </div>
                             </div>
                         </div>
@@ -7675,10 +8225,19 @@ Aturan Penting:
                                 {/* Action Pintar AI & Logout */}
                                 <div className="pt-3 border-t border-slate-100 space-y-2">
                                     <button
-                                        onClick={() => { setAiWizardOpen(true); setMobileAdminDrawerOpen(false); }}
-                                        className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold text-xs shadow-md shadow-indigo-600/20 flex items-center justify-between cursor-pointer"
+                                        onClick={() => {
+                                            setAiParams(prev => ({
+                                                ...prev,
+                                                semester: activeSemester,
+                                                academicYear: activeAcademicYear
+                                            }));
+                                            setAiStep(1);
+                                            setAiWizardOpen(true);
+                                            setMobileAdminDrawerOpen(false);
+                                        }}
+                                        className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 text-white font-bold text-xs shadow-md shadow-indigo-600/20 flex items-center justify-between cursor-pointer"
                                     >
-                                        <span className="flex items-center gap-2"><Sparkles size={16} className="text-fuchsia-300" /> Buka AI Soal Wizard</span>
+                                        <span className="flex items-center gap-2"><Sparkles size={16} className="text-amber-300" /> Buka e-Quest AI Studio TKA</span>
                                         <ChevronRight size={16} />
                                     </button>
 
