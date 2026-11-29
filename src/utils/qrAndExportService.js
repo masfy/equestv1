@@ -427,24 +427,28 @@ export const downloadSingleStudentAnalysisPdf = async ({
 }) => {
     const { jsPDF } = await import('jspdf');
     const analysis = analyzeStudentResult(result, subjectQuestions);
-    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-    const pageW = 210;
-    const pageH = 297;
+    // Ukuran Kertas F4 Portrait Otomatis (215 x 330 mm)
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [215, 330] });
+    const pageW = 215;
+    const pageH = 330;
     const margin = 14;
     const bottomLimit = pageH - 16;
-    const usableW = pageW - margin * 2; // 182 mm
+    const usableW = pageW - margin * 2; // 187 mm
 
     const semLabel = formatSemesterLabel(result?.semester || schoolData?.semester || 'Ganjil');
     const tpText = `Tahun Pelajaran ${result?.academicYear || schoolData?.academicYear || '2026/2027'} - ${semLabel}`;
 
-    let y = drawPdfOfficialHeader(
-        doc,
-        schoolData,
-        'LAPORAN ANALISIS JAWABAN UJIAN SISWA (PERORANGAN)',
-        tpText,
-        margin,
-        pageW
-    );
+    const renderPageHeader = () =>
+        drawPdfOfficialHeader(
+            doc,
+            schoolData,
+            'LAPORAN ANALISIS JAWABAN UJIAN SISWA (PERORANGAN)',
+            tpText,
+            margin,
+            pageW
+        );
+
+    let y = renderPageHeader();
 
     // Hitung tinggi dinamis Kotak Biodata Kiri & Ringkasan Skor Kanan agar nama/mapel panjang tidak pernah menabrak kolom
     const colW = (usableW - 10) / 2; // 86 mm masing-masing kolom
@@ -533,8 +537,8 @@ export const downloadSingleStudentAnalysisPdf = async ({
 
     const ensureSpace = (neededH) => {
         if (y + neededH > bottomLimit) {
-            doc.addPage();
-            y = 15;
+            doc.addPage([215, 330], 'portrait');
+            y = renderPageHeader();
             return true;
         }
         return false;
@@ -897,24 +901,28 @@ export const downloadCollectiveAnalysisPdf = async ({
     };
 
     const collective = buildCollectiveAnalysisSummary(resultsList, resolveQs);
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-    const pageW = 297;
-    const pageH = 210;
+    // Ukuran Kertas F4 Landscape Otomatis (330 x 215 mm)
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: [330, 215] });
+    const pageW = 330;
+    const pageH = 215;
     const margin = 12;
     const bottomLimit = pageH - 14;
-    const usableW = pageW - margin * 2; // Tepat 273 mm
+    const usableW = pageW - margin * 2; // Tepat 306 mm
 
     const semLabel = formatSemesterLabel(schoolData?.semester || 'Ganjil');
     const filterInfo = `Kelas: ${filterClassLabel || 'Seluruh Kelas'}  |  Mata Pelajaran: ${filterSubjectLabel || 'Seluruh Mata Pelajaran'}  |  TP ${schoolData?.academicYear || '2026/2027'} (${semLabel})`;
 
-    let y = drawPdfOfficialHeader(
-        doc,
-        schoolData,
-        'LAPORAN REKAPITULASI & ANALISIS JAWABAN KOLEKTIF PESERTA UJIAN',
-        filterInfo,
-        margin,
-        pageW
-    );
+    const renderLandscapeHeader = () =>
+        drawPdfOfficialHeader(
+            doc,
+            schoolData,
+            'LAPORAN REKAPITULASI & ANALISIS JAWABAN KOLEKTIF PESERTA UJIAN',
+            filterInfo,
+            margin,
+            pageW
+        );
+
+    let y = renderLandscapeHeader();
 
     // 5 Kartu Statistik Kolektif (Lebar total tepat 273 mm: 5 kartu x 53 mm + 4 celah x 2 mm = 273 mm)
     const kpiGap = 2;
@@ -952,11 +960,11 @@ export const downloadCollectiveAnalysisPdf = async ({
 
     y += kpiH + 5;
 
-    // Helper merender Tabel Berbatas Presisi (Jumlah lebar kolom === 273 mm)
+    // Helper merender Tabel Berbatas Presisi F4 Landscape (Jumlah lebar kolom === 306 mm)
     const renderBoundedTable = (sectionTitle, columns, rows) => {
-        if (y + 18 > bottomLimit) {
-            doc.addPage();
-            y = 14;
+        if (y + 22 > bottomLimit) {
+            doc.addPage([330, 215], 'landscape');
+            y = renderLandscapeHeader();
         }
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.8);
@@ -994,7 +1002,7 @@ export const downloadCollectiveAnalysisPdf = async ({
                 const fStyle = (typeof cellObj === 'object' && cellObj?.bold) ? 'bold' : 'normal';
                 const lines = wrapPdfLines(doc, txt, col.w - 3.6, fStyle, 7.4);
                 return {
-                    lines: lines.slice(0, 4), // maksimal 4 baris per sel agar tetap ringkas & rapi
+                    lines: lines.slice(0, 4),
                     bold: fStyle === 'bold',
                     color: (typeof cellObj === 'object' && cellObj?.color) ? cellObj.color : [30, 41, 59]
                 };
@@ -1004,8 +1012,8 @@ export const downloadCollectiveAnalysisPdf = async ({
             const rowH = Math.max(6.8, maxLines * 3.5 + 3);
 
             if (y + rowH > bottomLimit) {
-                doc.addPage();
-                y = 14;
+                doc.addPage([330, 215], 'landscape');
+                y = renderLandscapeHeader();
                 drawHeader();
             }
 
@@ -1044,19 +1052,19 @@ export const downloadCollectiveAnalysisPdf = async ({
         y += 6;
     };
 
-    // TABEL 1: Peringkat & Rekap Peserta (Total Lebar = 10+26+54+22+43+14+16+18+16+20+14+20 = 273 mm)
+    // TABEL 1: Peringkat & Rekap Peserta (Total Lebar = 12+30+64+24+50+15+17+20+17+21+16+20 = 306 mm)
     const studentCols = [
-        { title: 'Rank', w: 10, align: 'center' },
-        { title: 'NISN', w: 26, align: 'center' },
-        { title: 'Nama Peserta', w: 54, align: 'left' },
-        { title: 'Kelas', w: 22, align: 'center' },
-        { title: 'Mata Pelajaran', w: 43, align: 'left' },
-        { title: 'Soal', w: 14, align: 'center' },
-        { title: 'Benar', w: 16, align: 'center' },
-        { title: 'Sebagian', w: 18, align: 'center' },
-        { title: 'Salah', w: 16, align: 'center' },
-        { title: 'Poin', w: 20, align: 'center' },
-        { title: 'Nilai', w: 14, align: 'center' },
+        { title: 'Rank', w: 12, align: 'center' },
+        { title: 'NISN', w: 30, align: 'center' },
+        { title: 'Nama Peserta', w: 64, align: 'left' },
+        { title: 'Kelas', w: 24, align: 'center' },
+        { title: 'Mata Pelajaran', w: 50, align: 'left' },
+        { title: 'Soal', w: 15, align: 'center' },
+        { title: 'Benar', w: 17, align: 'center' },
+        { title: 'Sebagian', w: 20, align: 'center' },
+        { title: 'Salah', w: 17, align: 'center' },
+        { title: 'Poin', w: 21, align: 'center' },
+        { title: 'Nilai', w: 16, align: 'center' },
         { title: 'Status', w: 20, align: 'center' }
     ];
 
@@ -1082,19 +1090,19 @@ export const downloadCollectiveAnalysisPdf = async ({
 
     renderBoundedTable('1. DAFTAR PERINGKAT & REKAPITULASI ANALISIS JAWABAN PESERTA', studentCols, studentRows);
 
-    // TABEL 2: Analisis Butir Soal Kolektif (Total Lebar = 10+34+28+14+95+16+18+16+20+22 = 273 mm)
+    // TABEL 2: Analisis Butir Soal Kolektif (Total Lebar = 12+40+32+16+114+17+20+17+20+18 = 306 mm)
     if (collective.itemStats.length > 0) {
         const itemCols = [
-            { title: 'No', w: 10, align: 'center' },
-            { title: 'Mapel', w: 34, align: 'left' },
-            { title: 'Tipe & Level', w: 28, align: 'center' },
-            { title: 'Bobot', w: 14, align: 'center' },
-            { title: 'Ringkasan Pertanyaan / Indikator', w: 95, align: 'left' },
-            { title: 'Benar', w: 16, align: 'center' },
-            { title: 'Sebagian', w: 18, align: 'center' },
-            { title: 'Salah', w: 16, align: 'center' },
+            { title: 'No', w: 12, align: 'center' },
+            { title: 'Mapel', w: 40, align: 'left' },
+            { title: 'Tipe & Level', w: 32, align: 'center' },
+            { title: 'Bobot', w: 16, align: 'center' },
+            { title: 'Ringkasan Pertanyaan / Indikator', w: 114, align: 'left' },
+            { title: 'Benar', w: 17, align: 'center' },
+            { title: 'Sebagian', w: 20, align: 'center' },
+            { title: 'Salah', w: 17, align: 'center' },
             { title: 'Serap %', w: 20, align: 'center' },
-            { title: 'Kategori', w: 22, align: 'center' }
+            { title: 'Kategori', w: 18, align: 'center' }
         ];
 
         const itemRows = collective.itemStats.map((it) => {

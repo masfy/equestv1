@@ -72,19 +72,31 @@
 
 @media print {
   @page {
-    margin: 1cm;
-    size: auto;
+    size: 215mm 330mm;
+    margin: 10mm 14mm 12mm 14mm;
   }
   html, body, #root {
     height: auto !important;
     min-height: 0 !important;
+    width: 100% !important;
     overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
     background-color: white !important;
   }
+  table.print-f4-report {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+  table.print-f4-report > thead {
+    display: table-header-group !important;
+  }
+  table.print-f4-report > tfoot {
+    display: table-footer-group !important;
+  }
+  table.print-f4-report tr,
   .print-avoid-break {
-    break-inside: avoid;
-    page-break-inside: avoid;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 }

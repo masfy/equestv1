@@ -16,6 +16,9 @@ import {
     getDefaultWeightForType,
     normalizeSemesterValue,
     formatSemesterLabel,
+    calculateBlueprintPointsSummary,
+    computeAutoPointsTo100,
+    selectExamQuestionsByBlueprint,
     extractBooleanStatements,
     prepareShuffledExamQuestions,
     evaluateQuestionAnswer,
@@ -680,8 +683,43 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
         : '';
     const tempatTtd = kabRaw ? kabRaw.replace(/^kabupaten\s+/i, '').replace(/^kota\s+/i, '').trim() : 'Tempat';
     const tahunAjaranText = schoolData?.academicYear
-        ? `${schoolData.academicYear} (Semester ${schoolData.semester || 'Ganjil'})`
-        : '2026/2027 (Semester Ganjil)';
+        ? `${schoolData.academicYear} (${formatSemesterLabel(schoolData.semester || 'Ganjil')})`
+        : '2026/2027 (Semester 1 (Ganjil))';
+
+    // Ekstrak Daftar Pengawas dari printForm.proctorsList atau fallback string lama
+    const initialProctors = (() => {
+        const rawList = data?.printForm?.proctorsList;
+        if (Array.isArray(rawList) && rawList.some(p => String(p?.name || '').trim() !== '')) {
+            return rawList
+                .filter(p => String(p?.name || '').trim() !== '')
+                .map(p => ({
+                    name: String(p.name || '').trim(),
+                    nip: String(p.nip || '').trim()
+                }));
+        }
+        const legacyNames = String(data?.printForm?.pengawas || '')
+            .split(/[,;\n]+/)
+            .map(s => s.trim())
+            .filter(Boolean);
+        if (legacyNames.length > 0) {
+            const legacyNip = String(data?.printForm?.pengawasNip || '').trim();
+            return legacyNames.map((nm, idx) => ({ name: nm, nip: idx === 0 ? legacyNip : '' }));
+        }
+        return [];
+    })();
+
+    const isProctorDoc = type === 'proctor_attendance' || type === 'attendance' || type === 'report';
+    const [editableProctors, setEditableProctors] = useState(() =>
+        initialProctors.length > 0 ? initialProctors : [{ name: '', nip: '' }]
+    );
+    const [signerTeacherName, setSignerTeacherName] = useState(() => data?.teacherName || schoolData?.adminName || '');
+    const [signerTeacherNip, setSignerTeacherNip] = useState(() => data?.teacherNip || '');
+
+    const activeProctors = editableProctors.filter(p => String(p.name || '').trim() !== '');
+    const primaryProctor = activeProctors[0] || { name: '', nip: '' };
+    const proctorSummaryLabel = activeProctors.length > 0
+        ? activeProctors.map(p => p.nip ? `${p.name} (NIP. ${p.nip})` : p.name).join('; ')
+        : '.......................................';
 
     const findStudentNisn = (studentName, studentId) => {
         const list = Array.isArray(data?.students) ? data.students : [];
@@ -689,41 +727,208 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
         return found?.nisn || found?.nis || '-';
     };
 
-    return (
-        <div className="min-h-screen bg-white text-black p-6 sm:p-8 font-serif max-w-5xl mx-auto print:p-0 print:max-w-full z-[1000] relative">
-            <div className="mb-8 flex flex-wrap justify-between items-center gap-3 print:hidden bg-slate-50 p-4 rounded-xl border border-slate-200 font-sans">
-                <div className="flex items-center gap-3">
-                    <button onClick={onBack} className="flex items-center gap-2 text-slate-700 hover:text-slate-900 bg-white px-3.5 py-2 rounded-lg border border-slate-200 font-semibold text-sm cursor-pointer shadow-2xs">
-                        <ArrowLeft size={16} /> Kembali
-                    </button>
-                    <span className="text-xs font-bold text-slate-500 hidden sm:inline">
-                        Pratinjau Cetak: <strong className="text-indigo-700">{schoolData?.name}</strong>
-                    </span>
-                </div>
-                <button onClick={() => window.print()} className="bg-indigo-600 text-white px-5 py-2.5 rounded-lg flex items-center gap-2 font-bold text-sm hover:bg-indigo-700 shadow-sm cursor-pointer">
-                    <Printer size={16} /> Cetak / Simpan PDF
-                </button>
-            </div>
+    const isMultiPageTableReport = type === 'kisi-kisi' || type === 'proctor_attendance' || type === 'attendance' || type === 'results';
 
-            {/* KOP SURAT RESMI SEKOLAH (TAMPIL UNTUK DOKUMEN SELAIN KARTU KOLEKTIF KARENA TIAP KARTU MEMILIKI KOP SENDIRI) */}
-            {type !== 'kartu_login' && (
-                <div className="border-b-[3px] border-double border-black pb-4 mb-6 flex items-center gap-5">
-                    {activeLogo ? (
-                        <img src={activeLogo} alt={`Logo ${schoolData?.name}`} className="w-20 h-20 object-contain shrink-0" />
-                    ) : (
-                        <div className="w-20 h-20 border border-dashed border-slate-300 rounded flex items-center justify-center text-[10px] font-bold text-slate-400 text-center p-1 print:hidden shrink-0">
-                            Belum Ada Logo
-                        </div>
-                    )}
-                    <div className={`text-center flex-1 ${activeLogo ? 'pr-4 sm:pr-14' : ''}`}>
-                        {pemdaHeader && <h1 className="text-base font-bold uppercase tracking-wider leading-snug">{pemdaHeader}</h1>}
-                        <h2 className="text-lg font-bold uppercase tracking-wider leading-snug">{schoolData?.dinasPendidikan || "DINAS PENDIDIKAN DAN KEBUDAYAAN"}</h2>
-                        <h3 className="text-2xl font-black uppercase tracking-wide mt-0.5 leading-tight">{schoolData?.name || "SATUAN PENDIDIKAN"}</h3>
-                        {schoolData?.npsn && <p className="text-xs font-bold mt-0.5">NPSN: {schoolData.npsn}</p>}
-                        {schoolData?.address && <p className="text-xs mt-0.5 leading-relaxed">{schoolData.address}</p>}
-                    </div>
+    const renderKopSuratBlock = (compact = false) => (
+        <div className={`border-b-[3px] border-double border-black ${compact ? 'pb-3 mb-4' : 'pb-4 mb-5'} flex items-center gap-4 text-black`}>
+            {activeLogo ? (
+                <img src={activeLogo} alt={`Logo ${schoolData?.name}`} className={`${compact ? 'w-16 h-16' : 'w-20 h-20'} object-contain shrink-0`} />
+            ) : (
+                <div className="w-16 h-16 border border-dashed border-slate-300 rounded flex items-center justify-center text-[9px] font-bold text-slate-400 text-center p-1 print:hidden shrink-0">
+                    Belum Ada Logo
                 </div>
             )}
+            <div className={`text-center flex-1 ${activeLogo ? 'pr-2 sm:pr-12' : ''}`}>
+                {pemdaHeader && <h1 className="text-sm sm:text-base font-bold uppercase tracking-wider leading-snug">{pemdaHeader}</h1>}
+                <h2 className="text-base sm:text-lg font-bold uppercase tracking-wider leading-snug">{schoolData?.dinasPendidikan || "DINAS PENDIDIKAN DAN KEBUDAYAAN"}</h2>
+                <h3 className="text-xl sm:text-2xl font-black uppercase tracking-wide mt-0.5 leading-tight">{schoolData?.name || "SATUAN PENDIDIKAN"}</h3>
+                {schoolData?.npsn && <p className="text-xs font-bold mt-0.5">NPSN: {schoolData.npsn}</p>}
+                {schoolData?.address && <p className="text-xs mt-0.5 leading-relaxed">{schoolData.address}</p>}
+            </div>
+        </div>
+    );
+
+    const renderProctorSignatures = () => {
+        if (activeProctors.length <= 1) {
+            return (
+                <div className="grid grid-cols-2 gap-8 text-center mt-10 print-avoid-break text-sm">
+                    <div>
+                        <p>Mengetahui,</p>
+                        <p>Kepala {schoolData?.name}</p>
+                        <div className="h-20"></div>
+                        <p className="font-bold underline">{schoolData?.kepsekName || '.......................................'}</p>
+                        <p>NIP. {schoolData?.kepsekNip || '-'}</p>
+                    </div>
+                    <div>
+                        <p>{tempatTtd}, {formatDate(data.date)}</p>
+                        <p>Pengawas Ruang Ujian</p>
+                        <div className="h-20"></div>
+                        <p className="font-bold underline">{primaryProctor.name || '.......................................'}</p>
+                        <p>NIP. {primaryProctor.nip || '-'}</p>
+                    </div>
+                </div>
+            );
+        }
+
+        return (
+            <div className="mt-10 space-y-8 print-avoid-break text-sm">
+                <div className="text-center mb-1">
+                    <p>{tempatTtd}, {formatDate(data.date)}</p>
+                </div>
+                <div className={`grid ${activeProctors.length === 2 ? 'grid-cols-2' : 'grid-cols-3'} gap-6 text-center`}>
+                    {activeProctors.map((pr, idx) => (
+                        <div key={idx}>
+                            <p>Pengawas Ruang {idx + 1}</p>
+                            <div className="h-18 sm:h-20"></div>
+                            <p className="font-bold underline">{pr.name}</p>
+                            <p>NIP. {pr.nip || '-'}</p>
+                        </div>
+                    ))}
+                </div>
+                <div className="text-center pt-2">
+                    <p>Mengetahui,</p>
+                    <p>Kepala {schoolData?.name}</p>
+                    <div className="h-20"></div>
+                    <p className="font-bold underline">{schoolData?.kepsekName || '.......................................'}</p>
+                    <p>NIP. {schoolData?.kepsekNip || '-'}</p>
+                </div>
+            </div>
+        );
+    };
+
+    return (
+        <div className="min-h-screen bg-slate-200/70 print:bg-white text-black py-6 px-3 sm:px-6 print:p-0 z-[1000] relative">
+            {/* Aturan Ukuran Kertas F4 Otomatis (215mm x 330mm) & Pengulangan Header Tabel */}
+            <style>{`
+                @media print {
+                    @page {
+                        size: 215mm 330mm;
+                        margin: 10mm 14mm 12mm 14mm;
+                    }
+                    table.print-f4-report {
+                        width: 100% !important;
+                        border-collapse: collapse !important;
+                    }
+                    table.print-f4-report > thead {
+                        display: table-header-group !important;
+                    }
+                    table.print-f4-report tr,
+                    .print-avoid-break {
+                        break-inside: avoid !important;
+                        page-break-inside: avoid !important;
+                    }
+                }
+            `}</style>
+
+            {/* Panel Kontrol & Edit Cepat Nama/NIP Penandatangan (Tidak Ikut Tercetak) */}
+            <div className="max-w-[215mm] mx-auto mb-5 print:hidden bg-white p-4 rounded-2xl border border-slate-200 shadow-sm font-sans space-y-3">
+                <div className="flex flex-wrap justify-between items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        <button onClick={onBack} className="flex items-center gap-2 text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-3.5 py-2 rounded-xl font-bold text-xs sm:text-sm cursor-pointer transition-colors">
+                            <ArrowLeft size={16} /> Kembali
+                        </button>
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold">
+                            Kertas Otomatis: F4 (215 × 330 mm)
+                        </span>
+                        {isMultiPageTableReport && (
+                            <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold hidden sm:inline">
+                                Header Berulang Otomatis Tiap Halaman
+                            </span>
+                        )}
+                    </div>
+                    <button onClick={() => window.print()} className="bg-indigo-600 text-white px-5 py-2.5 rounded-xl flex items-center gap-2 font-bold text-xs sm:text-sm hover:bg-indigo-700 shadow-sm cursor-pointer">
+                        <Printer size={16} /> Cetak F4 / Simpan PDF
+                    </button>
+                </div>
+
+                {/* Penyesuaian Cepat Nama & NIP Pengawas / Guru pada Pratinjau Cetak */}
+                {type !== 'kartu_login' && (
+                    <div className="pt-3 border-t border-slate-100">
+                        {isProctorDoc ? (
+                            <div className="space-y-2">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
+                                        Data Pengawas Ruang pada Cetakan Ini (Nama & NIP):
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setEditableProctors(prev => [...prev, { name: '', nip: '' }])}
+                                        className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
+                                    >
+                                        <Plus size={13} /> Tambah Pengawas
+                                    </button>
+                                </div>
+                                <div className="grid grid-cols-1 gap-2">
+                                    {editableProctors.map((pr, idx) => (
+                                        <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                                            <input
+                                                type="text"
+                                                value={pr.name}
+                                                onChange={(e) => {
+                                                    const next = [...editableProctors];
+                                                    next[idx] = { ...next[idx], name: e.target.value };
+                                                    setEditableProctors(next);
+                                                }}
+                                                placeholder={`Nama Lengkap & Gelar Pengawas ${idx + 1}`}
+                                                className="sm:col-span-6 p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs font-semibold text-slate-800 outline-none focus:border-indigo-400"
+                                            />
+                                            <input
+                                                type="text"
+                                                value={pr.nip}
+                                                onChange={(e) => {
+                                                    const next = [...editableProctors];
+                                                    next[idx] = { ...next[idx], nip: e.target.value };
+                                                    setEditableProctors(next);
+                                                }}
+                                                placeholder={`NIP Pengawas ${idx + 1} (Isi '-' jika Non-NIP)`}
+                                                className="sm:col-span-5 p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs font-mono font-semibold text-slate-700 outline-none focus:border-indigo-400"
+                                            />
+                                            {editableProctors.length > 1 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setEditableProctors(editableProctors.filter((_, i) => i !== idx))}
+                                                    className="sm:col-span-1 p-2 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 flex items-center justify-center cursor-pointer"
+                                                >
+                                                    <Trash2 size={14} />
+                                                </button>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="block text-[10px] font-extrabold text-slate-500 uppercase mb-1">Nama Guru / Penyusun Laporan</label>
+                                    <input
+                                        type="text"
+                                        value={signerTeacherName}
+                                        onChange={(e) => setSignerTeacherName(e.target.value)}
+                                        placeholder="Nama Lengkap & Gelar Guru"
+                                        className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs font-semibold text-slate-800 outline-none focus:border-indigo-400"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-extrabold text-slate-500 uppercase mb-1">NIP Guru / Penyusun</label>
+                                    <input
+                                        type="text"
+                                        value={signerTeacherNip}
+                                        onChange={(e) => setSignerTeacherNip(e.target.value)}
+                                        placeholder="Masukkan NIP Guru (atau '-' jika Non-NIP)"
+                                        className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs font-mono font-semibold text-slate-700 outline-none focus:border-indigo-400"
+                                    />
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </div>
+
+            {/* LEMBAR KERTAS F4 (215mm x 330mm) */}
+            <div className="w-full max-w-[215mm] min-h-[330mm] mx-auto bg-white text-black p-6 sm:p-10 shadow-xl print:shadow-none print:max-w-none print:min-h-0 print:p-0 font-serif">
+
+            {/* KOP SURAT TUNGGAL UNTUK DOKUMEN NON-TABEL MULTI-HALAMAN (BERITA ACARA & KARTU SOAL) */}
+            {type !== 'kartu_login' && !isMultiPageTableReport && renderKopSuratBlock(false)}
 
             {type === 'kartu_login' && (
                 <div className="font-sans">
@@ -802,26 +1007,31 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                 const cpHeader = data.capaianPembelajaran || (data.questions || []).find(q => q.capaianPembelajaran)?.capaianPembelajaran || '';
                 return (
                     <div>
-                        <h3 className="text-center text-lg font-bold underline mb-6 uppercase">KISI-KISI & BLUEPRINT SOAL TES KEMAMPUAN AKADEMIK (TKA)</h3>
-                        <div className="grid grid-cols-2 gap-4 mb-4 text-sm font-medium">
-                            <div>
-                                <p><span className="inline-block w-36">Satuan Pendidikan</span>: {schoolData?.name}</p>
-                                <p><span className="inline-block w-36">Mata Pelajaran</span>: {data.subjectName}</p>
-                                <p><span className="inline-block w-36">Kelas</span>: {data.class}</p>
-                            </div>
-                            <div>
-                                <p><span className="inline-block w-36">Guru Penyusun</span>: {data.teacherName || schoolData?.adminName || '-'}</p>
-                                <p><span className="inline-block w-36">Tahun Pelajaran</span>: {tahunAjaranText}</p>
-                                <p><span className="inline-block w-36">Jumlah Soal</span>: {(data.questions || []).length} Butir</p>
-                            </div>
-                        </div>
-                        {cpHeader && (
-                            <div className="border border-black p-3 mb-5 text-xs leading-relaxed bg-slate-50">
-                                <strong>Capaian Pembelajaran (CP):</strong> {cpHeader}
-                            </div>
-                        )}
-                        <table className="w-full border-collapse border border-black text-xs sm:text-sm text-left mb-10">
+                        <table className="w-full border-collapse text-xs sm:text-sm text-left mb-8 print-f4-report">
                             <thead>
+                                <tr>
+                                    <th colSpan="6" className="p-0 border-0 font-normal text-left pb-3 bg-white">
+                                        {renderKopSuratBlock(true)}
+                                        <h3 className="text-center text-base sm:text-lg font-bold underline mb-4 uppercase">KISI-KISI & BLUEPRINT SOAL TES KEMAMPUAN AKADEMIK (TKA)</h3>
+                                        <div className="grid grid-cols-2 gap-4 mb-3 text-xs sm:text-sm font-medium">
+                                            <div>
+                                                <p><span className="inline-block w-36">Satuan Pendidikan</span>: {schoolData?.name}</p>
+                                                <p><span className="inline-block w-36">Mata Pelajaran</span>: {data.subjectName}</p>
+                                                <p><span className="inline-block w-36">Kelas</span>: {data.class}</p>
+                                            </div>
+                                            <div>
+                                                <p><span className="inline-block w-36">Guru Penyusun</span>: {signerTeacherName || '-'}</p>
+                                                <p><span className="inline-block w-36">Tahun Pelajaran</span>: {tahunAjaranText}</p>
+                                                <p><span className="inline-block w-36">Jumlah Soal</span>: {(data.questions || []).length} Butir</p>
+                                            </div>
+                                        </div>
+                                        {cpHeader && (
+                                            <div className="border border-black p-2.5 mb-2 text-xs leading-relaxed bg-slate-50">
+                                                <strong>Capaian Pembelajaran (CP):</strong> {cpHeader}
+                                            </div>
+                                        )}
+                                    </th>
+                                </tr>
                                 <tr className="bg-slate-100">
                                     <th className="border border-black p-2 text-center w-10">No</th>
                                     <th className="border border-black p-2 w-1/4">Tujuan Pembelajaran (TP)</th>
@@ -841,15 +1051,15 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                                             <div className="font-bold">{q.difficulty || "MOTS"}</div>
                                             {q.tkaCompetency && <div className="text-[11px] italic mt-0.5">{q.tkaCompetency}</div>}
                                         </td>
-                                        <td className="border border-black p-2 text-center uppercase text-xs font-semibold">{q.type}</td>
-                                        <td className="border border-black p-2 text-center">{q.weight || 10}</td>
+                                        <td className="border border-black p-2 text-center uppercase text-xs font-semibold">{getQuestionTypeLabel(q.type, true)}</td>
+                                        <td className="border border-black p-2 text-center">{q.weight || getDefaultWeightForType(q.type)}</td>
                                     </tr>
                                 )) : (
                                     <tr><td colSpan="6" className="border border-black p-4 text-center">Belum ada butir soal untuk mata pelajaran ini.</td></tr>
                                 )}
                             </tbody>
                         </table>
-                        <div className="grid grid-cols-2 gap-8 text-center mt-10 print-avoid-break">
+                        <div className="grid grid-cols-2 gap-8 text-center mt-10 print-avoid-break text-sm">
                             <div>
                                 <p>Mengetahui,</p>
                                 <p>Kepala {schoolData?.name}</p>
@@ -861,7 +1071,8 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                                 <p>{tempatTtd}, {formatDate(data.date || new Date().toISOString())}</p>
                                 <p>Guru Penyusun</p>
                                 <div className="h-20"></div>
-                                <p className="font-bold underline">{data.teacherName || schoolData?.adminName || '.......................................'}</p>
+                                <p className="font-bold underline">{signerTeacherName || '.......................................'}</p>
+                                <p>NIP. {signerTeacherNip || '-'}</p>
                             </div>
                         </div>
                     </div>
@@ -895,7 +1106,7 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                                             <div className="p-2.5 space-y-1 border-t sm:border-t-0 border-black">
                                                 <p><span className="inline-block w-36 font-bold">Tahun Pelajaran</span>: {schoolData?.academicYear || '2026/2027'}</p>
                                                 <p><span className="inline-block w-36 font-bold">Level Kognitif / Bobot</span>: <strong>{q.difficulty || 'MOTS'}</strong> ({q.weight || 10} Poin)</p>
-                                                <p><span className="inline-block w-36 font-bold">Penyusun</span>: {data.teacherName || schoolData?.adminName || '-'}</p>
+                                                <p><span className="inline-block w-36 font-bold">Penyusun</span>: {signerTeacherName || '-'}{signerTeacherNip ? ` (NIP. ${signerTeacherNip})` : ''}</p>
                                             </div>
                                         </div>
                                         <div className="grid grid-cols-1 sm:grid-cols-2 border-b border-black">
@@ -984,65 +1195,77 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
             )}
 
             {type === 'proctor_attendance' && (() => {
-                const rawProctorNames = String(data.printForm?.pengawas || '')
-                    .split(/[,;\n]+/)
-                    .map(s => s.trim())
-                    .filter(Boolean);
-                const proctorRows = rawProctorNames.length > 0
-                    ? rawProctorNames.map((nm, idx) => ({ id: idx + 1, name: nm, room: data.class || '-' }))
-                    : (Array.isArray(data.teachers) && data.teachers.length > 0
-                        ? data.teachers.map((t, idx) => ({ id: t.id || idx + 1, name: t.name, room: t.assignedClass || data.class || '-' }))
-                        : Array.from({ length: 5 }, (_, idx) => ({ id: idx + 1, name: '', room: data.class || '-' })));
+                const proctorRows = activeProctors.length > 0
+                    ? activeProctors.map((pr, idx) => ({
+                        id: idx + 1,
+                        name: pr.name,
+                        nip: pr.nip || '-',
+                        room: data.class || '-'
+                    }))
+                    : [{ id: 1, name: '', nip: '-', room: data.class || '-' }];
 
                 return (
                     <div>
-                        <h3 className="text-center text-lg font-bold underline mb-6 uppercase">DAFTAR HADIR PENGAWAS RUANG UJIAN</h3>
-                        <div className="grid grid-cols-2 gap-4 mb-6 text-sm font-medium">
-                            <div>
-                                <p><span className="inline-block w-36">Kegiatan</span>: {data.printForm?.activityName || 'Ujian Berbasis Komputer'}</p>
-                                <p><span className="inline-block w-36">Mata Pelajaran</span>: {data.subjectName}</p>
-                                <p><span className="inline-block w-36">Ruang / Kelas</span>: {data.class}</p>
-                            </div>
-                            <div>
-                                <p><span className="inline-block w-36">Hari / Tanggal</span>: {getDayName(data.date)}, {formatDate(data.date)}</p>
-                                <p><span className="inline-block w-36">Waktu Ujian</span>: {data.printForm?.waktuMulai || '07:30'} s.d. {data.printForm?.waktuSelesai || '09:30'}</p>
-                                <p><span className="inline-block w-36">Tahun Pelajaran</span>: {tahunAjaranText}</p>
-                            </div>
-                        </div>
-                        <table className="w-full border-collapse border border-black text-sm mb-10">
+                        <table className="w-full border-collapse text-sm mb-8 print-f4-report">
                             <thead>
-                                <tr className="bg-slate-100">
-                                    <th className="border border-black p-2.5 w-12 text-center">NO</th>
-                                    <th className="border border-black p-2.5">NAMA PENGAWAS RUANG</th>
-                                    <th className="border border-black p-2.5 w-36 text-center">RUANG / KELAS</th>
-                                    <th className="border border-black p-2.5 w-32 text-center">WAKTU</th>
-                                    <th className="border border-black p-2.5 w-44 text-center">TANDA TANGAN</th>
-                                    <th className="border border-black p-2.5 w-24 text-center">KET</th>
+                                <tr>
+                                    <th colSpan="7" className="p-0 border-0 font-normal text-left pb-3 bg-white">
+                                        {renderKopSuratBlock(true)}
+                                        <h3 className="text-center text-base sm:text-lg font-bold underline mb-4 uppercase">DAFTAR HADIR PENGAWAS RUANG UJIAN</h3>
+                                        <div className="grid grid-cols-2 gap-4 mb-2 text-xs sm:text-sm font-medium">
+                                            <div>
+                                                <p><span className="inline-block w-36">Kegiatan</span>: {data.printForm?.activityName || 'Ujian Berbasis Komputer'}</p>
+                                                <p><span className="inline-block w-36">Mata Pelajaran</span>: {data.subjectName}</p>
+                                                <p><span className="inline-block w-36">Ruang / Kelas</span>: {data.class}</p>
+                                            </div>
+                                            <div>
+                                                <p><span className="inline-block w-36">Hari / Tanggal</span>: {getDayName(data.date)}, {formatDate(data.date)}</p>
+                                                <p><span className="inline-block w-36">Waktu Ujian</span>: {data.printForm?.waktuMulai || '07:30'} s.d. {data.printForm?.waktuSelesai || '09:30'}</p>
+                                                <p><span className="inline-block w-36">Tahun Pelajaran</span>: {tahunAjaranText}</p>
+                                            </div>
+                                        </div>
+                                    </th>
+                                </tr>
+                                <tr className="bg-slate-100 text-xs sm:text-sm">
+                                    <th className="border border-black p-2 w-10 text-center">NO</th>
+                                    <th className="border border-black p-2 text-left">NAMA PENGAWAS RUANG</th>
+                                    <th className="border border-black p-2 w-40 text-center">NIP</th>
+                                    <th className="border border-black p-2 w-28 text-center">RUANG / KELAS</th>
+                                    <th className="border border-black p-2 w-28 text-center">WAKTU</th>
+                                    <th className="border border-black p-2 w-36 text-center">TANDA TANGAN</th>
+                                    <th className="border border-black p-2 w-20 text-center">KET</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {proctorRows.map((p, idx) => (
-                                    <tr key={p.id} className="print-avoid-break">
-                                        <td className="border border-black p-3 text-center">{idx + 1}</td>
-                                        <td className="border border-black p-3 font-bold">{p.name || '............................................'}</td>
-                                        <td className="border border-black p-3 text-center">{p.room}</td>
-                                        <td className="border border-black p-3 text-center">{data.printForm?.waktuMulai || '07:30'} - {data.printForm?.waktuSelesai || '09:30'}</td>
-                                        <td className="border border-black p-3">
-                                            <div className={`text-xs text-slate-600 ${idx % 2 === 0 ? 'text-left pl-2' : 'text-center pl-8'}`}>{idx + 1}. ..............</div>
+                                    <tr key={p.id} className="print-avoid-break text-xs sm:text-sm">
+                                        <td className="border border-black p-2.5 text-center">{idx + 1}</td>
+                                        <td className="border border-black p-2.5 font-bold">{p.name || '............................................'}</td>
+                                        <td className="border border-black p-2.5 text-center font-mono text-xs">{p.nip || '-'}</td>
+                                        <td className="border border-black p-2.5 text-center">{p.room}</td>
+                                        <td className="border border-black p-2.5 text-center">{data.printForm?.waktuMulai || '07:30'} - {data.printForm?.waktuSelesai || '09:30'}</td>
+                                        <td className="border border-black p-2.5">
+                                            <div className={`text-xs text-slate-600 ${idx % 2 === 0 ? 'text-left pl-1' : 'text-center pl-5'}`}>{idx + 1}. ..............</div>
                                         </td>
-                                        <td className="border border-black p-3"></td>
+                                        <td className="border border-black p-2.5"></td>
                                     </tr>
                                 ))}
                             </tbody>
                         </table>
-                        <div className="grid grid-cols-2 gap-8 text-center mt-12 print-avoid-break">
-                            <div></div>
+                        <div className="grid grid-cols-2 gap-8 text-center mt-10 print-avoid-break text-sm">
                             <div>
-                                <p>{tempatTtd}, {formatDate(data.date)}</p>
+                                <p>Mengetahui,</p>
                                 <p>Kepala {schoolData?.name}</p>
                                 <div className="h-20"></div>
                                 <p className="font-bold underline">{schoolData?.kepsekName || '.......................................'}</p>
                                 <p>NIP. {schoolData?.kepsekNip || '-'}</p>
+                            </div>
+                            <div>
+                                <p>{tempatTtd}, {formatDate(data.date)}</p>
+                                <p>Koordinator / Pengawas Ruang</p>
+                                <div className="h-20"></div>
+                                <p className="font-bold underline">{primaryProctor.name || '.......................................'}</p>
+                                <p>NIP. {primaryProctor.nip || '-'}</p>
                             </div>
                         </div>
                     </div>
@@ -1051,80 +1274,102 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
 
             {type === 'attendance' && (
                 <div>
-                    <h3 className="text-center text-lg font-bold underline mb-6 uppercase">DAFTAR HADIR PESERTA UJIAN</h3>
-                    <div className="grid grid-cols-2 gap-4 mb-6 text-sm font-medium">
-                        <div>
-                            <p><span className="inline-block w-32">Kegiatan</span>: {data.printForm?.activityName || 'Ujian Berbasis Komputer'}</p>
-                            <p><span className="inline-block w-32">Mata Pelajaran</span>: {data.subjectName}</p>
-                            <p><span className="inline-block w-32">Kelas</span>: {data.class}</p>
-                        </div>
-                        <div>
-                            <p><span className="inline-block w-32">Hari / Tanggal</span>: {getDayName(data.date)}, {formatDate(data.date)}</p>
-                            <p><span className="inline-block w-32">Tahun Pelajaran</span>: {tahunAjaranText}</p>
-                            <p><span className="inline-block w-32">Pengawas Ruang</span>: {data.printForm?.pengawas || '................................'}</p>
-                        </div>
-                    </div>
-                    <table className="w-full border-collapse border border-black text-sm mb-10">
-                        <thead><tr className="bg-slate-100"><th className="border border-black p-2 w-12 text-center">NO</th><th className="border border-black p-2 w-36 text-center">NISN</th><th className="border border-black p-2">NAMA PESERTA</th><th className="border border-black p-2 w-48 text-center">TANDA TANGAN</th><th className="border border-black p-2 w-24 text-center">KET</th></tr></thead>
+                    <table className="w-full border-collapse text-sm mb-8 print-f4-report">
+                        <thead>
+                            <tr>
+                                <th colSpan="5" className="p-0 border-0 font-normal text-left pb-3 bg-white">
+                                    {renderKopSuratBlock(true)}
+                                    <h3 className="text-center text-base sm:text-lg font-bold underline mb-4 uppercase">DAFTAR HADIR PESERTA UJIAN</h3>
+                                    <div className="grid grid-cols-2 gap-4 mb-2 text-xs sm:text-sm font-medium">
+                                        <div>
+                                            <p><span className="inline-block w-32">Kegiatan</span>: {data.printForm?.activityName || 'Ujian Berbasis Komputer'}</p>
+                                            <p><span className="inline-block w-32">Mata Pelajaran</span>: {data.subjectName}</p>
+                                            <p><span className="inline-block w-32">Kelas</span>: {data.class}</p>
+                                        </div>
+                                        <div>
+                                            <p><span className="inline-block w-32">Hari / Tanggal</span>: {getDayName(data.date)}, {formatDate(data.date)}</p>
+                                            <p><span className="inline-block w-32">Tahun Pelajaran</span>: {tahunAjaranText}</p>
+                                            <p><span className="inline-block w-32">Pengawas Ruang</span>: {proctorSummaryLabel}</p>
+                                        </div>
+                                    </div>
+                                </th>
+                            </tr>
+                            <tr className="bg-slate-100 text-xs sm:text-sm">
+                                <th className="border border-black p-2 w-12 text-center">NO</th>
+                                <th className="border border-black p-2 w-36 text-center">NISN</th>
+                                <th className="border border-black p-2 text-left">NAMA PESERTA</th>
+                                <th className="border border-black p-2 w-48 text-center">TANDA TANGAN</th>
+                                <th className="border border-black p-2 w-24 text-center">KET</th>
+                            </tr>
+                        </thead>
                         <tbody>
                             {(data.students || []).length > 0 ? data.students.map((s, idx) => (
-                                <tr key={s.id} className="print-avoid-break"><td className="border border-black p-2.5 text-center">{idx + 1}</td><td className="border border-black p-2.5 text-center font-mono">{s.nisn || s.nis}</td><td className="border border-black p-2.5 font-bold">{s.name}</td><td className="border border-black p-2.5"><div className={`text-xs text-slate-600 ${idx % 2 === 0 ? 'text-left pl-2' : 'text-center pl-8'}`}>{idx + 1}. ..............</div></td><td className="border border-black p-2.5"></td></tr>
+                                <tr key={s.id} className="print-avoid-break">
+                                    <td className="border border-black p-2.5 text-center">{idx + 1}</td>
+                                    <td className="border border-black p-2.5 text-center font-mono">{s.nisn || s.nis}</td>
+                                    <td className="border border-black p-2.5 font-bold">{s.name}</td>
+                                    <td className="border border-black p-2.5">
+                                        <div className={`text-xs text-slate-600 ${idx % 2 === 0 ? 'text-left pl-2' : 'text-center pl-8'}`}>{idx + 1}. ..............</div>
+                                    </td>
+                                    <td className="border border-black p-2.5"></td>
+                                </tr>
                             )) : (
                                 <tr><td colSpan="5" className="border border-black p-4 text-center">Belum ada peserta terdaftar di kelas {data.class}.</td></tr>
                             )}
                         </tbody>
                     </table>
-                    <div className="grid grid-cols-2 gap-8 text-center mt-12 print-avoid-break">
-                        <div><p>Mengetahui,</p><p>Kepala {schoolData?.name}</p><div className="h-20"></div><p className="font-bold underline">{schoolData?.kepsekName || '.......................................'}</p><p>NIP. {schoolData?.kepsekNip || '-'}</p></div>
-                        <div><p>{tempatTtd}, {formatDate(data.date)}</p><p>Pengawas Ujian</p><div className="h-20"></div><p className="font-bold underline">{data.printForm?.pengawas || "......................................."}</p><p>NIP. .......................................</p></div>
-                    </div>
+                    {renderProctorSignatures()}
                 </div>
             )}
 
             {type === 'report' && (
-                <div className="leading-relaxed text-justify">
-                    <h3 className="text-center text-lg font-bold underline mb-8 uppercase">BERITA ACARA PELAKSANAAN UJIAN</h3>
-                    <p className="mb-6">Pada hari ini <strong>{getDayName(data.date)}</strong> tanggal <strong>{formatDate(data.date)}</strong>, telah dilaksanakan <strong>{data.printForm?.activityName || 'Ujian Sekolah Berbasis Komputer'}</strong> Tahun Pelajaran <strong>{schoolData?.academicYear || '2026/2027'}</strong> Semester <strong>{schoolData?.semester || 'Ganjil'}</strong> bertempat di <strong>{schoolData?.name}</strong>, dengan rincian sebagai berikut:</p>
-                    <table className="w-full mb-8" style={{ border: 'none' }}>
+                <div className="leading-relaxed text-justify text-sm">
+                    <h3 className="text-center text-base sm:text-lg font-bold underline mb-6 uppercase">BERITA ACARA PELAKSANAAN UJIAN</h3>
+                    <p className="mb-5">Pada hari ini <strong>{getDayName(data.date)}</strong> tanggal <strong>{formatDate(data.date)}</strong>, telah dilaksanakan <strong>{data.printForm?.activityName || 'Ujian Sekolah Berbasis Komputer'}</strong> Tahun Pelajaran <strong>{schoolData?.academicYear || '2026/2027'}</strong> ({formatSemesterLabel(schoolData?.semester || 'Ganjil')}) bertempat di <strong>{schoolData?.name}</strong>, dengan rincian sebagai berikut:</p>
+                    <table className="w-full mb-7" style={{ border: 'none' }}>
                         <tbody>
-                            <tr><td className="w-52 py-1.5">Satuan Pendidikan</td><td className="py-1.5">: <strong>{schoolData?.name}</strong></td></tr>
-                            <tr><td className="w-52 py-1.5">Mata Pelajaran</td><td className="py-1.5">: <strong>{data.subjectName}</strong></td></tr>
-                            <tr><td className="w-52 py-1.5">Kelas / Ruang</td><td className="py-1.5">: <strong>{data.class}</strong></td></tr>
-                            <tr><td className="w-52 py-1.5">Waktu Pelaksanaan</td><td className="py-1.5">: Pukul {data.printForm?.waktuMulai || '07:30'} s.d. {data.printForm?.waktuSelesai || '09:30'}</td></tr>
-                            <tr><td className="w-52 py-1.5">Jumlah Peserta Seharusnya</td><td className="py-1.5">: {data.printForm?.seharusnya !== '' && data.printForm?.seharusnya !== undefined ? data.printForm.seharusnya : (data.students?.length || 0)} Orang</td></tr>
-                            <tr><td className="w-52 py-1.5">Jumlah Peserta Hadir</td><td className="py-1.5">: {data.printForm?.hadir !== '' && data.printForm?.hadir !== undefined ? data.printForm.hadir : '........'} Orang</td></tr>
-                            <tr><td className="w-52 py-1.5">Jumlah Peserta Tidak Hadir</td><td className="py-1.5">: {data.printForm?.tidakHadir !== '' && data.printForm?.tidakHadir !== undefined ? data.printForm.tidakHadir : '........'} Orang</td></tr>
-                            <tr><td className="w-52 py-1.5 align-top">Catatan Selama Pelaksanaan</td><td className="py-1.5">: {data.printForm?.catatan || 'Pelaksanaan ujian berjalan dengan tertib dan lancar.'}</td></tr>
+                            <tr><td className="w-56 py-1.5">Satuan Pendidikan</td><td className="py-1.5">: <strong>{schoolData?.name}</strong></td></tr>
+                            <tr><td className="w-56 py-1.5">Mata Pelajaran</td><td className="py-1.5">: <strong>{data.subjectName}</strong></td></tr>
+                            <tr><td className="w-56 py-1.5">Kelas / Ruang</td><td className="py-1.5">: <strong>{data.class}</strong></td></tr>
+                            <tr><td className="w-56 py-1.5">Waktu Pelaksanaan</td><td className="py-1.5">: Pukul {data.printForm?.waktuMulai || '07:30'} s.d. {data.printForm?.waktuSelesai || '09:30'}</td></tr>
+                            <tr><td className="w-56 py-1.5 align-top">Pengawas Ruang</td><td className="py-1.5">: <strong>{proctorSummaryLabel}</strong></td></tr>
+                            <tr><td className="w-56 py-1.5">Jumlah Peserta Seharusnya</td><td className="py-1.5">: {data.printForm?.seharusnya !== '' && data.printForm?.seharusnya !== undefined ? data.printForm.seharusnya : (data.students?.length || 0)} Orang</td></tr>
+                            <tr><td className="w-56 py-1.5">Jumlah Peserta Hadir</td><td className="py-1.5">: {data.printForm?.hadir !== '' && data.printForm?.hadir !== undefined ? data.printForm.hadir : '........'} Orang</td></tr>
+                            <tr><td className="w-56 py-1.5">Jumlah Peserta Tidak Hadir</td><td className="py-1.5">: {data.printForm?.tidakHadir !== '' && data.printForm?.tidakHadir !== undefined ? data.printForm.tidakHadir : '........'} Orang</td></tr>
+                            <tr><td className="w-56 py-1.5 align-top">Catatan Selama Pelaksanaan</td><td className="py-1.5">: {data.printForm?.catatan || 'Pelaksanaan ujian berjalan dengan tertib dan lancar.'}</td></tr>
                         </tbody>
                     </table>
                     <p className="mb-8">Demikian Berita Acara Pelaksanaan Ujian ini dibuat dengan sesungguhnya untuk dapat dipergunakan sebagaimana mestinya.</p>
-                    <div className="grid grid-cols-2 gap-8 text-center mt-10 print-avoid-break">
-                        <div><p>Mengetahui,</p><p>Kepala {schoolData?.name}</p><div className="h-20"></div><p className="font-bold underline">{schoolData?.kepsekName || '.......................................'}</p><p>NIP. {schoolData?.kepsekNip || '-'}</p></div>
-                        <div><p>{tempatTtd}, {formatDate(data.date)}</p><p>Pengawas Ujian</p><div className="h-20"></div><p className="font-bold underline">{data.printForm?.pengawas || "......................................."}</p><p>NIP. .......................................</p></div>
-                    </div>
+                    {renderProctorSignatures()}
                 </div>
             )}
+
             {type === 'results' && (
                 <div>
-                    <h3 className="text-center text-lg font-bold underline mb-6 uppercase">DAFTAR REKAPITULASI NILAI HASIL UJIAN</h3>
-                    <div className="grid grid-cols-2 gap-4 mb-6 text-sm font-medium">
-                        <div>
-                            <p><span className="inline-block w-32">Satuan Pendidikan</span>: {schoolData?.name}</p>
-                            <p><span className="inline-block w-32">Mata Pelajaran</span>: {data.subjectName}</p>
-                            <p><span className="inline-block w-32">Kelas</span>: {data.className}</p>
-                        </div>
-                        <div>
-                            <p><span className="inline-block w-32">Tahun Pelajaran</span>: {tahunAjaranText}</p>
-                            <p><span className="inline-block w-32">Tanggal Cetak</span>: {formatDate(data.date)}</p>
-                            <p><span className="inline-block w-32">Jumlah Peserta</span>: {(data.results || []).length} Siswa</p>
-                        </div>
-                    </div>
-                    <table className="w-full border-collapse border border-black text-sm text-left">
+                    <table className="w-full border-collapse text-xs sm:text-sm text-left mb-8 print-f4-report">
                         <thead>
+                            <tr>
+                                <th colSpan="9" className="p-0 border-0 font-normal text-left pb-3 bg-white">
+                                    {renderKopSuratBlock(true)}
+                                    <h3 className="text-center text-base sm:text-lg font-bold underline mb-4 uppercase">DAFTAR REKAPITULASI NILAI HASIL UJIAN</h3>
+                                    <div className="grid grid-cols-2 gap-4 mb-2 text-xs sm:text-sm font-medium">
+                                        <div>
+                                            <p><span className="inline-block w-32">Satuan Pendidikan</span>: {schoolData?.name}</p>
+                                            <p><span className="inline-block w-32">Mata Pelajaran</span>: {data.subjectName}</p>
+                                            <p><span className="inline-block w-32">Kelas</span>: {data.className}</p>
+                                        </div>
+                                        <div>
+                                            <p><span className="inline-block w-32">Tahun Pelajaran</span>: {tahunAjaranText}</p>
+                                            <p><span className="inline-block w-32">Tanggal Cetak</span>: {formatDate(data.date)}</p>
+                                            <p><span className="inline-block w-32">Jumlah Peserta</span>: {(data.results || []).length} Siswa</p>
+                                        </div>
+                                    </div>
+                                </th>
+                            </tr>
                             <tr className="bg-slate-100">
                                 <th className="border border-black p-2 text-center w-10">Rank</th>
                                 <th className="border border-black p-2 text-center w-28">NISN</th>
-                                <th className="border border-black p-2">Nama Peserta</th>
+                                <th className="border border-black p-2 text-left">Nama Peserta</th>
                                 <th className="border border-black p-2 text-center">Kelas</th>
                                 <th className="border border-black p-2 text-center">Mata Pelajaran</th>
                                 <th className="border border-black p-2 text-center w-16">Benar</th>
@@ -1152,7 +1397,7 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                             )}
                         </tbody>
                     </table>
-                    <div className="grid grid-cols-2 gap-8 text-center mt-12 print-avoid-break">
+                    <div className="grid grid-cols-2 gap-8 text-center mt-10 print-avoid-break text-sm">
                         <div>
                             <p>Mengetahui,</p>
                             <p>Kepala {schoolData?.name}</p>
@@ -1164,11 +1409,13 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                             <p>{tempatTtd}, {formatDate(data.date)}</p>
                             <p>Guru / Pengampu</p>
                             <div className="h-20"></div>
-                            <p className="font-bold underline">{data.teacherName || schoolData?.adminName || '.......................................'}</p>
+                            <p className="font-bold underline">{signerTeacherName || '.......................................'}</p>
+                            <p>NIP. {signerTeacherNip || '-'}</p>
                         </div>
                     </div>
                 </div>
             )}
+            </div>
         </div>
     );
 };
@@ -1296,7 +1543,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
     const [examBlueprint, setExamBlueprint] = useState({
         subjectId: '',
-        total: 25,
+        total: 0,
         durationMinutes: 90,
         lots: 20,
         mots: 50,
@@ -1304,8 +1551,48 @@ export default function App({ defaultLogin = 'student', onBack }) {
         semester: activeSemester,
         academicYear: activeAcademicYear,
         allowedTypes: [...ALL_QUESTION_TYPE_IDS],
+        typeCounts: { single: 0, multiple: 0, boolean: 0, matching: 0, short: 0, essay: 0 },
         typeWeights: { ...DEFAULT_TYPE_WEIGHTS }
     });
+
+    // Otomatis deteksi jumlah soal di database sesuai tipe & hitung bobot poin pas 100 saat pilih Mapel / Semester
+    const applySubjectAndSemesterToBlueprint = (nextSubjectId, nextSemRaw) => {
+        const normSem = normalizeSemesterValue(nextSemRaw || examBlueprint.semester || activeSemester, 'Ganjil');
+        if (!nextSubjectId) {
+            setExamBlueprint(prev => ({
+                ...prev,
+                subjectId: '',
+                semester: normSem,
+                total: 0,
+                typeCounts: { single: 0, multiple: 0, boolean: 0, matching: 0, short: 0, essay: 0 }
+            }));
+            return;
+        }
+        const subIdNum = parseInt(nextSubjectId, 10);
+        const bankQs = getMyQuestions().filter(
+            q => q.subjectId === subIdNum && normalizeSemesterValue(q.semester, 'Ganjil') === normSem
+        );
+        const countsByType = { single: 0, multiple: 0, boolean: 0, matching: 0, short: 0, essay: 0 };
+        bankQs.forEach(q => {
+            const t = normalizeQuestionType(q.type);
+            countsByType[t] = (countsByType[t] || 0) + 1;
+        });
+
+        const availableTypeIds = QUESTION_TYPE_META.filter(m => countsByType[m.id] > 0).map(m => m.id);
+        const nextAllowed = availableTypeIds.length > 0 ? availableTypeIds : [...ALL_QUESTION_TYPE_IDS];
+        const balancedWeights = computeAutoPointsTo100(countsByType, nextAllowed, examBlueprint.typeWeights);
+        const summary = calculateBlueprintPointsSummary(countsByType, balancedWeights, nextAllowed);
+
+        setExamBlueprint(prev => ({
+            ...prev,
+            subjectId: String(nextSubjectId),
+            semester: normSem,
+            allowedTypes: nextAllowed,
+            typeCounts: countsByType,
+            typeWeights: balancedWeights,
+            total: summary.totalQuestions
+        }));
+    };
 
     const [teacherSearch, setTeacherSearch] = useState('');
     const [teacherTypeFilter, setTeacherTypeFilter] = useState('all');
@@ -1379,7 +1666,21 @@ export default function App({ defaultLogin = 'student', onBack }) {
         ? currentUser.availableAiModels
         : (availableAiModels?.length > 0 ? availableAiModels : (currentActiveSchool.availableAiModels || []));
 
-    const [printForm, setPrintForm] = useState({ class: '', subject: '', date: new Date().toISOString().split('T')[0], activityName: 'Ujian Sekolah Berbasis Komputer (CBT)', pengawas: '', waktuMulai: '07:30', waktuSelesai: '09:30', hadir: '', tidakHadir: '', seharusnya: '', catatan: '' });
+    const [printForm, setPrintForm] = useState({
+        class: '',
+        subject: '',
+        date: new Date().toISOString().split('T')[0],
+        activityName: 'Ujian Sekolah Berbasis Komputer (CBT)',
+        pengawas: '',
+        pengawasNip: '',
+        proctorsList: [{ name: '', nip: '' }],
+        waktuMulai: '07:30',
+        waktuSelesai: '09:30',
+        hadir: '',
+        tidakHadir: '',
+        seharusnya: '',
+        catatan: ''
+    });
     const [printData, setPrintData] = useState(null);
 
     const [aiWizardOpen, setAiWizardOpen] = useState(false);
@@ -2492,6 +2793,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
             const lockedUsername = editingItem ? (editingItem.username || d.username || '').trim() : (d.username || '').trim();
             const teacherRecord = {
                 name: (d.name || '').trim(),
+                nip: (d.nip !== undefined ? d.nip : (editingItem?.nip || '')).trim(),
                 username: lockedUsername,
                 password: (d.password || editingItem?.password || '123').trim(),
                 teacherType,
@@ -2883,46 +3185,70 @@ export default function App({ defaultLogin = 'student', onBack }) {
         e.preventDefault();
         if (!examBlueprint.subjectId) return showToast("Pilih Mata Pelajaran terlebih dahulu!", "error");
         const totalPct = parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots);
-        if (totalPct !== 100) return showToast("Total Proporsi Kognitif harus tepat 100%!", "error");
+        if (totalPct !== 100) return showToast("Total Proporsi Kognitif (LOTS + MOTS + HOTS) harus tepat 100%!", "error");
 
         const sem = normalizeSemesterValue(examBlueprint.semester || activeSemester, 'Ganjil');
         const yr = examBlueprint.academicYear || activeAcademicYear;
+        const subIdNum = parseInt(examBlueprint.subjectId, 10);
         const selectedTypes = Array.isArray(examBlueprint.allowedTypes) ? examBlueprint.allowedTypes.filter(Boolean) : [];
         if (selectedTypes.length === 0) {
-            return showToast("Pilih minimal 1 Tipe Soal yang akan ditampilkan saat ujian!", "error");
+            return showToast("Centang minimal 1 Tipe Soal yang akan ditampilkan saat ujian!", "error");
+        }
+
+        const semBankQs = getMyQuestions().filter(
+            q => q.subjectId === subIdNum && normalizeSemesterValue(q.semester, 'Ganjil') === sem
+        );
+        const dbCountsByType = {};
+        QUESTION_TYPE_META.forEach(m => { dbCountsByType[m.id] = 0; });
+        semBankQs.forEach(q => {
+            const t = normalizeQuestionType(q.type);
+            dbCountsByType[t] = (dbCountsByType[t] || 0) + 1;
+        });
+
+        for (const tId of selectedTypes) {
+            const reqCount = Math.max(0, parseInt(examBlueprint.typeCounts?.[tId], 10) || 0);
+            if (reqCount > (dbCountsByType[tId] || 0)) {
+                return showToast(`Jumlah soal ${getQuestionTypeLabel(tId)} (${reqCount}) melebihi stok di database ${formatSemesterLabel(sem)} (${dbCountsByType[tId] || 0} soal)!`, "error");
+            }
         }
 
         const sanitizedWeights = {};
+        const sanitizedCounts = {};
         QUESTION_TYPE_META.forEach(m => {
-            const rawVal = Number(examBlueprint.typeWeights?.[m.id]);
-            sanitizedWeights[m.id] = rawVal > 0 ? rawVal : m.defaultWeight;
+            const rawW = parseFloat(examBlueprint.typeWeights?.[m.id]);
+            sanitizedWeights[m.id] = rawW > 0 ? rawW : m.defaultWeight;
+            sanitizedCounts[m.id] = selectedTypes.includes(m.id)
+                ? Math.max(0, parseInt(examBlueprint.typeCounts?.[m.id], 10) || 0)
+                : 0;
         });
 
-        const matchingBankCount = getMyQuestions().filter(q =>
-            q.subjectId === parseInt(examBlueprint.subjectId) &&
-            normalizeSemesterValue(q.semester, 'Ganjil') === sem &&
-            selectedTypes.includes(normalizeQuestionType(q.type))
-        ).length;
-
-        if (matchingBankCount === 0) {
-            return showToast(`Tidak ada soal di Bank Soal ${formatSemesterLabel(sem)} untuk tipe soal yang dipilih!`, "error");
+        const pointsSummary = calculateBlueprintPointsSummary(sanitizedCounts, sanitizedWeights, selectedTypes);
+        if (pointsSummary.totalQuestions === 0) {
+            return showToast(`Isi jumlah soal ditampilkan (minimal 1 soal) sesuai stok Bank Soal ${formatSemesterLabel(sem)}!`, "error");
+        }
+        if (!pointsSummary.isExact100) {
+            return showToast(`Total Poin saat ini ${pointsSummary.totalPoints} Poin (wajib PAS 100 Poin)! Klik tombol "Sesuaikan Poin Otomatis Pas 100" atau sesuaikan poin tiap tipe.`, "error");
         }
 
+        const activeTypesWithQuota = selectedTypes.filter(tId => sanitizedCounts[tId] > 0);
         const durationMins = Math.max(5, parseInt(examBlueprint.durationMinutes) || 90);
         const newToken = Math.random().toString(36).substring(2, 8).toUpperCase();
         setActiveExams(prev => {
             const next = [...prev, {
                 token: newToken,
-                subjectId: parseInt(examBlueprint.subjectId),
+                subjectId: subIdNum,
                 durationMinutes: durationMins,
-                allowedTypes: selectedTypes,
+                allowedTypes: activeTypesWithQuota,
+                typeCounts: sanitizedCounts,
                 typeWeights: sanitizedWeights,
                 blueprint: {
                     ...examBlueprint,
+                    total: pointsSummary.totalQuestions,
                     semester: sem,
                     academicYear: yr,
                     durationMinutes: durationMins,
-                    allowedTypes: selectedTypes,
+                    allowedTypes: activeTypesWithQuota,
+                    typeCounts: sanitizedCounts,
                     typeWeights: sanitizedWeights
                 },
                 semester: sem,
@@ -2935,13 +3261,13 @@ export default function App({ defaultLogin = 'student', onBack }) {
         setExamBlueprint(prev => ({
             ...prev,
             subjectId: '',
+            total: 0,
             durationMinutes: durationMins,
             semester: sem,
             academicYear: yr,
-            allowedTypes: selectedTypes,
-            typeWeights: sanitizedWeights
+            typeCounts: { single: 0, multiple: 0, boolean: 0, matching: 0, short: 0, essay: 0 }
         }));
-        showToast(`Ujian ${formatSemesterLabel(sem)} aktif! Token: ${newToken} (${matchingBankCount} soal siap diacak)`);
+        showToast(`Ujian ${formatSemesterLabel(sem)} aktif! Token: ${newToken} (${pointsSummary.totalQuestions} Soal • Total 100 Poin)`);
     };
 
     const stopExam = (token) => {
@@ -3275,9 +3601,11 @@ Aturan Bobot Poin & Kunci Jawaban:
         const activeSc = getActiveSchool();
         const mySubjects = getMySubjects();
         const matchedSub = analysisFilterSubject ? mySubjects.find(s => s.name === analysisFilterSubject) : null;
-        const teacherName = (role === 'guru' && currentUser?.name)
-            ? currentUser.name
-            : (matchedSub ? (getMyTeachers().find(t => t.id === matchedSub.teacherId)?.name || activeSc.adminName) : activeSc.adminName);
+        const matchedTeacherObj = (role === 'guru' && currentUser)
+            ? currentUser
+            : (matchedSub ? getMyTeachers().find(t => t.id === matchedSub.teacherId) : null);
+        const teacherName = matchedTeacherObj?.name || activeSc.adminName || 'Guru Pengampu';
+        const teacherNip = matchedTeacherObj?.nip || '';
 
         const enrichedResults = [...filteredResultsList]
             .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
@@ -3296,7 +3624,8 @@ Aturan Bobot Poin & Kunci Jawaban:
             className: analysisFilterClass || 'Semua Kelas',
             results: enrichedResults,
             students: getMyStudents(),
-            teacherName: teacherName || 'Guru Pengampu',
+            teacherName,
+            teacherNip,
             date: new Date().toISOString()
         });
     };
@@ -3339,6 +3668,13 @@ Aturan Bobot Poin & Kunci Jawaban:
         if (type !== 'kartu_login' && !printForm.date) {
             return showToast("Silakan pilih Tanggal Pelaksanaan!", "error");
         }
+        const validProctors = (Array.isArray(printForm.proctorsList) ? printForm.proctorsList : [])
+            .map(p => ({ name: String(p?.name || '').trim(), nip: String(p?.nip || '').trim() }))
+            .filter(p => p.name !== '');
+        if ((type === 'proctor_attendance' || type === 'attendance' || type === 'report') && validProctors.length === 0) {
+            return showToast("Silakan isi minimal 1 Nama Pengawas Ruang & NIP terlebih dahulu!", "error");
+        }
+
         const activeSc = getActiveSchool();
         const myStudentsList = getMyStudents();
         const classStudents = (!printForm.class || printForm.class === 'ALL')
@@ -3347,9 +3683,11 @@ Aturan Bobot Poin & Kunci Jawaban:
         const mySubjects = getMySubjects();
         const selectedSubjObj = mySubjects.find(s => String(s.id) === String(printForm.subject) || (s.name === printForm.subject && (printForm.class === 'ALL' || s.class === printForm.class)))
             || mySubjects.find(s => s.name === printForm.subject);
-        const teacherName = (role === 'guru' && currentUser?.name)
-            ? currentUser.name
-            : (getMyTeachers().find(t => t.id === selectedSubjObj?.teacherId)?.name || activeSc.adminName || 'Pengampu');
+        const matchedTeacherObj = (role === 'guru' && currentUser)
+            ? currentUser
+            : getMyTeachers().find(t => t.id === selectedSubjObj?.teacherId);
+        const teacherName = matchedTeacherObj?.name || activeSc.adminName || 'Pengampu';
+        const teacherNip = matchedTeacherObj?.nip || '';
 
         setPrintData({
             type,
@@ -3359,9 +3697,13 @@ Aturan Bobot Poin & Kunci Jawaban:
             students: classStudents,
             teachers: getMyTeachers(),
             stimuli: getMyStimuli(),
-            teacherName: teacherName,
+            teacherName,
+            teacherNip,
             questions: selectedSubjObj ? getMyQuestions().filter(q => String(q.subjectId) === String(selectedSubjObj.id)) : [],
-            printForm: printForm
+            printForm: {
+                ...printForm,
+                proctorsList: validProctors.length > 0 ? validProctors : printForm.proctorsList
+            }
         });
     };
 
@@ -4138,26 +4480,12 @@ Aturan Penting:
                             return;
                         }
 
-                        let finalQuestions = baseQ;
-                        if (currentExamSubject?.blueprint) {
-                            const { total = 25, lots = 20, mots = 50, hots = 30 } = currentExamSubject.blueprint;
-                            const totalNum = parseInt(total) || 25;
-                            const tLots = Math.round((parseInt(lots) / 100) * totalNum);
-                            const tMots = Math.round((parseInt(mots) / 100) * totalNum);
-                            const tHots = totalNum - tLots - tMots;
-
-                            const qLots = baseQ.filter(q => q.difficulty === 'LOTS').sort(() => Math.random() - 0.5);
-                            const qMots = baseQ.filter(q => q.difficulty === 'MOTS').sort(() => Math.random() - 0.5);
-                            const qHots = baseQ.filter(q => q.difficulty === 'HOTS').sort(() => Math.random() - 0.5);
-
-                            let picked = [...qLots.slice(0, tLots), ...qMots.slice(0, tMots), ...qHots.slice(0, tHots)];
-                            if (picked.length < totalNum) {
-                                const pickedIds = new Set(picked.map(q => q.id));
-                                const remaining = baseQ.filter(q => !pickedIds.has(q.id)).sort(() => Math.random() - 0.5);
-                                picked = [...picked, ...remaining.slice(0, totalNum - picked.length)];
-                            }
-                            finalQuestions = picked;
-                        }
+                        const finalQuestions = currentExamSubject?.blueprint
+                            ? selectExamQuestionsByBlueprint(baseQ, {
+                                ...currentExamSubject.blueprint,
+                                allowedTypes: allowedExamTypes
+                            })
+                            : baseQ;
 
                         const shuffled = prepareShuffledExamQuestions(finalQuestions, examTypeWeights);
                         const durationSeconds = Math.max(1, parseInt(currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes) || 90) * 60;
@@ -5112,6 +5440,7 @@ Aturan Penting:
                                                 subjectName: subObj?.name,
                                                 capaianPembelajaran: aiParams.capaianPembelajaran,
                                                 teacherName: currentUser?.name,
+                                                teacherNip: currentUser?.nip || '',
                                                 questions: getMyQuestions().filter(q => q.subjectId === parseInt(aiParams.subject))
                                             });
                                         }} className="bg-indigo-600 text-white px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-sm hover:bg-indigo-700 transition-all text-sm cursor-pointer">
@@ -5126,6 +5455,7 @@ Aturan Penting:
                                                 subjectName: subObj?.name,
                                                 capaianPembelajaran: aiParams.capaianPembelajaran,
                                                 teacherName: currentUser?.name,
+                                                teacherNip: currentUser?.nip || '',
                                                 stimuli: getMyStimuli(),
                                                 questions: getMyQuestions().filter(q => q.subjectId === parseInt(aiParams.subject))
                                             });
@@ -6769,7 +7099,7 @@ Aturan Penting:
                                             onClick={() => {
                                                 const curSem = normalizeSemesterValue(questionSemesterFilter, activeSemester);
                                                 const filteredQs = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === curSem);
-                                                setPrintData({ type: 'kisi-kisi', class: selectedSubjectForQuestions.class, subjectName: `${selectedSubjectForQuestions.name} (${formatSemesterLabel(curSem)})`, teacherName: currentUser.name, questions: filteredQs });
+                                                setPrintData({ type: 'kisi-kisi', class: selectedSubjectForQuestions.class, subjectName: `${selectedSubjectForQuestions.name} (${formatSemesterLabel(curSem)})`, teacherName: currentUser.name, teacherNip: currentUser?.nip || '', questions: filteredQs });
                                             }}
                                             className="flex-1 sm:flex-none bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                                         >
@@ -6779,7 +7109,7 @@ Aturan Penting:
                                             onClick={() => {
                                                 const curSem = normalizeSemesterValue(questionSemesterFilter, activeSemester);
                                                 const filteredQs = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === curSem);
-                                                setPrintData({ type: 'kartu-soal', class: selectedSubjectForQuestions.class, subjectName: `${selectedSubjectForQuestions.name} (${formatSemesterLabel(curSem)})`, teacherName: currentUser.name, stimuli: getMyStimuli(), questions: filteredQs });
+                                                setPrintData({ type: 'kartu-soal', class: selectedSubjectForQuestions.class, subjectName: `${selectedSubjectForQuestions.name} (${formatSemesterLabel(curSem)})`, teacherName: currentUser.name, teacherNip: currentUser?.nip || '', stimuli: getMyStimuli(), questions: filteredQs });
                                             }}
                                             className="flex-1 sm:flex-none bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                                         >
@@ -7326,7 +7656,7 @@ Aturan Penting:
                                             <select
                                                 className="w-full p-3.5 border border-slate-200 focus:border-rose-400 rounded-xl outline-none font-semibold text-slate-700 bg-white shadow-sm text-sm transition-all"
                                                 value={examBlueprint.subjectId}
-                                                onChange={(e) => setExamBlueprint({ ...examBlueprint, subjectId: e.target.value })}
+                                                onChange={(e) => applySubjectAndSemesterToBlueprint(e.target.value, examBlueprint.semester || activeSemester)}
                                                 required
                                             >
                                                 <option value="">-- Sentuh untuk Memilih --</option>
@@ -7349,7 +7679,7 @@ Aturan Penting:
                                                         <button
                                                             key={semKey}
                                                             type="button"
-                                                            onClick={() => setExamBlueprint({ ...examBlueprint, semester: semKey })}
+                                                            onClick={() => applySubjectAndSemesterToBlueprint(examBlueprint.subjectId, semKey)}
                                                             className={`p-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer flex items-center justify-between ${
                                                                 isSelected
                                                                     ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
@@ -7369,149 +7699,248 @@ Aturan Penting:
                                         </div>
                                     </div>
 
-                                    {/* FILTER TIPE SOAL YANG DITAMPILKAN & BOBOT POIN BERBEDA PER TIPE SOAL */}
-                                    <div className="bg-white p-5 rounded-xl border border-slate-200 mb-6 shadow-sm space-y-4">
-                                        <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 pb-3">
-                                            <div>
-                                                <h4 className="font-bold text-slate-800 text-sm">Pilihan Tipe Soal Ujian & Bobot Poin per Tipe</h4>
-                                                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-                                                    Centang tipe soal yang ingin ditampilkan saat ujian dan sesuaikan pembedaan poin tiap bentuk soal.
-                                                </p>
-                                            </div>
-                                            <div className="flex gap-1.5">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setExamBlueprint(prev => ({ ...prev, allowedTypes: [...ALL_QUESTION_TYPE_IDS] }))}
-                                                    className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[10px] cursor-pointer"
-                                                >
-                                                    Pilih Semua
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setExamBlueprint(prev => ({ ...prev, typeWeights: { ...DEFAULT_TYPE_WEIGHTS } }))}
-                                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[10px] cursor-pointer"
-                                                >
-                                                    Reset Standar Poin
-                                                </button>
-                                            </div>
-                                        </div>
+                                    {/* PILIHAN TIPE SOAL UJIAN, STOK DATABASE, KUOTA TAMPIL & BOBOT POIN PAS 100 */}
+                                    {(() => {
+                                        const curSem = normalizeSemesterValue(examBlueprint.semester || activeSemester, 'Ganjil');
+                                        const currentAllowed = Array.isArray(examBlueprint.allowedTypes) ? examBlueprint.allowedTypes : ALL_QUESTION_TYPE_IDS;
+                                        const dbCountsMap = {};
+                                        let totalDbInSem = 0;
+                                        QUESTION_TYPE_META.forEach(m => { dbCountsMap[m.id] = 0; });
+                                        if (examBlueprint.subjectId) {
+                                            getMyQuestions()
+                                                .filter(q => q.subjectId === parseInt(examBlueprint.subjectId, 10) && normalizeSemesterValue(q.semester, 'Ganjil') === curSem)
+                                                .forEach(q => {
+                                                    const t = normalizeQuestionType(q.type);
+                                                    dbCountsMap[t] = (dbCountsMap[t] || 0) + 1;
+                                                    totalDbInSem++;
+                                                });
+                                        }
+                                        const bpSummary = calculateBlueprintPointsSummary(
+                                            examBlueprint.typeCounts || {},
+                                            examBlueprint.typeWeights || DEFAULT_TYPE_WEIGHTS,
+                                            currentAllowed
+                                        );
 
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                                            {QUESTION_TYPE_META.map((meta) => {
-                                                const curSem = normalizeSemesterValue(examBlueprint.semester || activeSemester, 'Ganjil');
-                                                const currentAllowed = Array.isArray(examBlueprint.allowedTypes) ? examBlueprint.allowedTypes : ALL_QUESTION_TYPE_IDS;
-                                                const isChecked = currentAllowed.includes(meta.id);
-                                                const curWeight = examBlueprint.typeWeights?.[meta.id] ?? meta.defaultWeight;
-                                                const availForType = examBlueprint.subjectId
-                                                    ? getMyQuestions().filter(q =>
-                                                        q.subjectId === parseInt(examBlueprint.subjectId) &&
-                                                        normalizeSemesterValue(q.semester, 'Ganjil') === curSem &&
-                                                        normalizeQuestionType(q.type) === meta.id
-                                                    ).length
-                                                    : null;
-
-                                                return (
-                                                    <div
-                                                        key={meta.id}
-                                                        className={`p-3 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${
-                                                            isChecked
-                                                                ? 'bg-indigo-50/40 border-indigo-300 shadow-2xs'
-                                                                : 'bg-slate-50/70 border-slate-200 opacity-70'
-                                                        }`}
-                                                    >
-                                                        <label className="flex items-start justify-between gap-2 cursor-pointer select-none">
-                                                            <div className="flex items-center gap-2">
-                                                                <input
-                                                                    type="checkbox"
-                                                                    checked={isChecked}
-                                                                    onChange={() => {
-                                                                        const nextTypes = isChecked
-                                                                            ? currentAllowed.filter(t => t !== meta.id)
-                                                                            : [...currentAllowed, meta.id];
-                                                                        setExamBlueprint({ ...examBlueprint, allowedTypes: nextTypes });
-                                                                    }}
-                                                                    className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
-                                                                />
-                                                                <span className="font-extrabold text-xs text-slate-800">{meta.label}</span>
-                                                            </div>
-                                                            {availForType !== null && (
-                                                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${availForType > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
-                                                                    {availForType} Soal
-                                                                </span>
-                                                            )}
-                                                        </label>
-
-                                                        <div className="flex items-center justify-between pt-2 border-t border-slate-200/70">
-                                                            <span className="text-[10px] font-bold text-slate-500 uppercase">Poin / Soal:</span>
-                                                            <div className="flex items-center gap-1">
-                                                                <input
-                                                                    type="number"
-                                                                    min="1"
-                                                                    max="100"
-                                                                    value={curWeight}
-                                                                    onChange={(e) =>
-                                                                        setExamBlueprint({
-                                                                            ...examBlueprint,
-                                                                            typeWeights: {
-                                                                                ...(examBlueprint.typeWeights || DEFAULT_TYPE_WEIGHTS),
-                                                                                [meta.id]: e.target.value
-                                                                            }
-                                                                        })
-                                                                    }
-                                                                    className="w-16 p-1.5 bg-white border border-slate-300 rounded-lg text-center font-black text-xs text-indigo-700 outline-none focus:border-indigo-500"
-                                                                />
-                                                                <span className="text-[10px] font-bold text-slate-500">Poin</span>
-                                                            </div>
-                                                        </div>
+                                        return (
+                                            <div className="bg-white p-5 rounded-xl border border-slate-200 mb-6 shadow-sm space-y-4">
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                                                    <div>
+                                                        <h4 className="font-bold text-slate-800 text-sm">Pilihan Tipe Soal Ujian & Bobot Poin per Tipe</h4>
+                                                        <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                                                            Sesuaikan jumlah soal yang ditampilkan dari stok database tiap tipe dan atur poin hingga <strong>Pas 100 Poin</strong>.
+                                                        </p>
                                                     </div>
-                                                );
-                                            })}
-                                        </div>
-                                    </div>
+                                                    <div className="flex flex-wrap gap-1.5 shrink-0">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const nextAllowed = QUESTION_TYPE_META.filter(m => dbCountsMap[m.id] > 0).map(m => m.id);
+                                                                const effAllowed = nextAllowed.length > 0 ? nextAllowed : [...ALL_QUESTION_TYPE_IDS];
+                                                                const nextWeights = computeAutoPointsTo100(dbCountsMap, effAllowed, examBlueprint.typeWeights);
+                                                                setExamBlueprint(prev => ({
+                                                                    ...prev,
+                                                                    allowedTypes: effAllowed,
+                                                                    typeCounts: { ...dbCountsMap },
+                                                                    typeWeights: nextWeights
+                                                                }));
+                                                            }}
+                                                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[10px] cursor-pointer"
+                                                        >
+                                                            Ambil Semua Stok DB ({totalDbInSem})
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const autoW = computeAutoPointsTo100(examBlueprint.typeCounts || {}, currentAllowed, examBlueprint.typeWeights);
+                                                                setExamBlueprint(prev => ({ ...prev, typeWeights: autoW }));
+                                                                showToast("Bobot poin tiap tipe soal otomatis disesuaikan menjadi Pas 100 Poin!", "success");
+                                                            }}
+                                                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[10px] flex items-center gap-1 shadow-2xs cursor-pointer"
+                                                        >
+                                                            <Zap size={12} /> Sesuaikan Poin Otomatis Pas 100
+                                                        </button>
+                                                    </div>
+                                                </div>
+
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                                    {QUESTION_TYPE_META.map((meta) => {
+                                                        const isChecked = currentAllowed.includes(meta.id);
+                                                        const dbStock = dbCountsMap[meta.id] || 0;
+                                                        const curCount = examBlueprint.typeCounts?.[meta.id] ?? 0;
+                                                        const curWeight = examBlueprint.typeWeights?.[meta.id] ?? meta.defaultWeight;
+                                                        const typeSub = bpSummary.perType[meta.id]?.subtotal ?? 0;
+
+                                                        return (
+                                                            <div
+                                                                key={meta.id}
+                                                                className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${
+                                                                    isChecked
+                                                                        ? 'bg-indigo-50/40 border-indigo-300 shadow-2xs'
+                                                                        : 'bg-slate-50/70 border-slate-200 opacity-65'
+                                                                }`}
+                                                            >
+                                                                <div className="flex items-start justify-between gap-2">
+                                                                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={isChecked}
+                                                                            onChange={() => {
+                                                                                const willCheck = !isChecked;
+                                                                                const nextTypes = willCheck
+                                                                                    ? [...currentAllowed, meta.id]
+                                                                                    : currentAllowed.filter(t => t !== meta.id);
+                                                                                const nextCounts = {
+                                                                                    ...(examBlueprint.typeCounts || {}),
+                                                                                    [meta.id]: willCheck ? (curCount > 0 ? curCount : dbStock) : 0
+                                                                                };
+                                                                                setExamBlueprint({
+                                                                                    ...examBlueprint,
+                                                                                    allowedTypes: nextTypes,
+                                                                                    typeCounts: nextCounts
+                                                                                });
+                                                                            }}
+                                                                            className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                                                                        />
+                                                                        <span className="font-extrabold text-xs text-slate-800">{meta.label}</span>
+                                                                    </label>
+                                                                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold shrink-0 ${
+                                                                        dbStock > 0 ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-slate-200 text-slate-500'
+                                                                    }`}>
+                                                                        Database: {dbStock} Soal
+                                                                    </span>
+                                                                </div>
+
+                                                                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/70">
+                                                                    <div>
+                                                                        <label className="block text-[9.5px] font-bold text-slate-500 uppercase mb-1">
+                                                                            Jml Tampil (Maks {dbStock})
+                                                                        </label>
+                                                                        <input
+                                                                            type="number"
+                                                                            min="0"
+                                                                            max={dbStock}
+                                                                            disabled={!isChecked}
+                                                                            value={isChecked ? curCount : 0}
+                                                                            onChange={(e) => {
+                                                                                const rawN = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                                                                const clamped = examBlueprint.subjectId ? Math.min(rawN, dbStock) : rawN;
+                                                                                setExamBlueprint({
+                                                                                    ...examBlueprint,
+                                                                                    typeCounts: {
+                                                                                        ...(examBlueprint.typeCounts || {}),
+                                                                                        [meta.id]: clamped
+                                                                                    }
+                                                                                });
+                                                                            }}
+                                                                            className="w-full p-1.5 bg-white disabled:bg-slate-100 border border-slate-300 rounded-lg text-center font-black text-xs text-slate-800 outline-none focus:border-indigo-500"
+                                                                        />
+                                                                    </div>
+                                                                    <div>
+                                                                        <label className="block text-[9.5px] font-bold text-slate-500 uppercase mb-1">
+                                                                            Poin / Soal
+                                                                        </label>
+                                                                        <input
+                                                                            type="number"
+                                                                            step="0.01"
+                                                                            min="0.1"
+                                                                            max="100"
+                                                                            disabled={!isChecked}
+                                                                            value={curWeight}
+                                                                            onChange={(e) =>
+                                                                                setExamBlueprint({
+                                                                                    ...examBlueprint,
+                                                                                    typeWeights: {
+                                                                                        ...(examBlueprint.typeWeights || DEFAULT_TYPE_WEIGHTS),
+                                                                                        [meta.id]: e.target.value
+                                                                                    }
+                                                                                })
+                                                                            }
+                                                                            className="w-full p-1.5 bg-white disabled:bg-slate-100 border border-slate-300 rounded-lg text-center font-black text-xs text-indigo-700 outline-none focus:border-indigo-500"
+                                                                        />
+                                                                    </div>
+                                                                </div>
+
+                                                                <div className="flex items-center justify-between text-[10.5px] font-bold bg-white/80 px-2.5 py-1 rounded-lg border border-slate-200/80">
+                                                                    <span className="text-slate-500">Subtotal Poin Tipe Ini:</span>
+                                                                    <span className="font-black text-indigo-700">{isChecked ? typeSub : 0} Poin</span>
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+
+                                                {/* BAR KONTROL TOTAL SOAL TAMPIL & TARGET POIN PAS 100 */}
+                                                <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                                                    bpSummary.isExact100
+                                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                                        : 'bg-amber-50 border-amber-300 text-amber-950'
+                                                }`}>
+                                                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                                                        <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-extrabold text-slate-800">
+                                                            Total Ditampilkan: {bpSummary.totalQuestions} / {totalDbInSem} Soal Database
+                                                        </span>
+                                                        <span className="font-bold">
+                                                            {bpSummary.isExact100
+                                                                ? '✓ Pengaturan Poin Sudah Pas 100 Poin!'
+                                                                : bpSummary.totalQuestions === 0
+                                                                    ? 'Pilih Mata Pelajaran & tentukan jumlah soal yang ingin ditampilkan.'
+                                                                    : `Perhatian: Total poin belum 100 (${bpSummary.diffFrom100 > 0 ? `Kurang ${bpSummary.diffFrom100}` : `Lebih ${Math.abs(bpSummary.diffFrom100)}`} Poin).`}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2 shrink-0">
+                                                        <span className={`px-3 py-1.5 rounded-xl text-xs font-black border ${
+                                                            bpSummary.isExact100
+                                                                ? 'bg-emerald-600 text-white border-emerald-700'
+                                                                : 'bg-white text-rose-700 border-rose-300'
+                                                        }`}>
+                                                            Total Poin: {bpSummary.totalPoints} / 100
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
 
                                     <div className="bg-white p-5 rounded-xl border border-slate-200 mb-6 shadow-sm space-y-5">
                                         <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-                                            <h4 className="font-bold text-slate-800 text-sm">Pengaturan Waktu & Cetak Biru (Blueprint)</h4>
+                                            <h4 className="font-bold text-slate-800 text-sm">Pengaturan Waktu Mundur & Proporsi Kognitif</h4>
                                             <div className={`px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider uppercase ${parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots) === 100 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>Total Kognitif: {parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots)}%</div>
                                         </div>
 
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-                                                <label className="block text-[10px] font-bold text-slate-500 mb-2 uppercase tracking-wider">Jumlah Soal Ditampilkan</label>
-                                                <div className="flex items-center gap-2">
-                                                    <input type="number" min="1" value={examBlueprint.total} onChange={e => setExamBlueprint({ ...examBlueprint, total: e.target.value })} className="w-24 p-2.5 border border-slate-200 bg-white rounded-lg text-center font-bold text-sm outline-none focus:border-indigo-400" />
-                                                    <span className="text-xs font-semibold text-slate-500">Butir Soal (Diacak)</span>
-                                                </div>
-                                            </div>
-
+                                        <div className="grid grid-cols-1 gap-4">
                                             {/* SETTING WAKTU MUNDUR UJIAN */}
-                                            <div className="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200/80">
-                                                <label className="block text-[10px] font-extrabold text-indigo-800 mb-2 uppercase tracking-wider flex items-center gap-1.5">
-                                                    <Timer size={13} className="text-indigo-600" /> Waktu Mundur / Durasi Ujian
-                                                </label>
-                                                <div className="flex items-center gap-2 mb-2">
-                                                    <input
-                                                        type="number"
-                                                        min="5"
-                                                        max="360"
-                                                        value={examBlueprint.durationMinutes ?? 90}
-                                                        onChange={e => setExamBlueprint({ ...examBlueprint, durationMinutes: e.target.value })}
-                                                        className="w-24 p-2.5 border border-indigo-300 bg-white rounded-lg text-center font-black text-indigo-700 text-sm outline-none focus:border-indigo-600"
-                                                        required
-                                                    />
-                                                    <span className="text-xs font-bold text-indigo-900">Menit</span>
+                                            <div className="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                <div>
+                                                    <label className="block text-[10px] font-extrabold text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
+                                                        <Timer size={13} className="text-indigo-600" /> Waktu Mundur / Durasi Ujian
+                                                    </label>
+                                                    <p className="text-[11px] text-indigo-700/80 font-medium mt-0.5">Hitung mundur otomatis di layar peserta sejak mulai ujian.</p>
                                                 </div>
-                                                <div className="flex flex-wrap gap-1.5">
-                                                    {[30, 45, 60, 90, 120].map(mins => (
-                                                        <button
-                                                            key={mins}
-                                                            type="button"
-                                                            onClick={() => setExamBlueprint({ ...examBlueprint, durationMinutes: mins })}
-                                                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition-colors cursor-pointer ${Number(examBlueprint.durationMinutes) === mins ? 'bg-indigo-600 text-white' : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-100'}`}
-                                                        >
-                                                            {mins}m
-                                                        </button>
-                                                    ))}
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <input
+                                                            type="number"
+                                                            min="5"
+                                                            max="360"
+                                                            value={examBlueprint.durationMinutes ?? 90}
+                                                            onChange={e => setExamBlueprint({ ...examBlueprint, durationMinutes: e.target.value })}
+                                                            className="w-20 p-2 border border-indigo-300 bg-white rounded-lg text-center font-black text-indigo-700 text-sm outline-none focus:border-indigo-600"
+                                                            required
+                                                        />
+                                                        <span className="text-xs font-bold text-indigo-900">Menit</span>
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-1">
+                                                        {[30, 45, 60, 90, 120].map(mins => (
+                                                            <button
+                                                                key={mins}
+                                                                type="button"
+                                                                onClick={() => setExamBlueprint({ ...examBlueprint, durationMinutes: mins })}
+                                                                className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition-colors cursor-pointer ${Number(examBlueprint.durationMinutes) === mins ? 'bg-indigo-600 text-white' : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-100'}`}
+                                                            >
+                                                                {mins}m
+                                                            </button>
+                                                        ))}
+                                                    </div>
                                                 </div>
                                             </div>
                                         </div>
@@ -7531,11 +7960,7 @@ Aturan Penting:
                                         </div>
                                         <span className="font-bold text-rose-700 bg-white px-3 py-1 rounded-lg border border-rose-200">
                                             {examBlueprint.subjectId
-                                                ? `${getMyQuestions().filter(q =>
-                                                    q.subjectId === parseInt(examBlueprint.subjectId) &&
-                                                    normalizeSemesterValue(q.semester, 'Ganjil') === normalizeSemesterValue(examBlueprint.semester || activeSemester, 'Ganjil') &&
-                                                    (examBlueprint.allowedTypes || ALL_QUESTION_TYPE_IDS).includes(normalizeQuestionType(q.type))
-                                                ).length} Soal Siap Diujikan`
+                                                ? `${calculateBlueprintPointsSummary(examBlueprint.typeCounts, examBlueprint.typeWeights, examBlueprint.allowedTypes).totalQuestions} Soal Terpilih • Target 100 Poin`
                                                 : `TP ${examBlueprint.academicYear || activeAcademicYear}`}
                                         </span>
                                     </div>
@@ -7703,13 +8128,123 @@ Aturan Penting:
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
                                     <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Nama Kegiatan (Kustom)</label><input type="text" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.activityName} onChange={(e) => setPrintForm({ ...printForm, activityName: e.target.value })} /></div>
-                                    <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Tanggal Pelaksanaan</label><div className="relative"><Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-indigo-400" size={18} /><input type="date" className="w-full pl-10 p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.date} onChange={(e) => setPrintForm({ ...printForm, date: e.target.value })} /></div></div>
+                                    <div className="grid grid-cols-3 gap-2.5">
+                                        <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Tanggal</label><input type="date" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-xs sm:text-sm" value={printForm.date} onChange={(e) => setPrintForm({ ...printForm, date: e.target.value })} /></div>
+                                        <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Jam Mulai</label><input type="time" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-xs sm:text-sm" value={printForm.waktuMulai} onChange={(e) => setPrintForm({ ...printForm, waktuMulai: e.target.value })} /></div>
+                                        <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Jam Selesai</label><input type="time" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-xs sm:text-sm" value={printForm.waktuSelesai} onChange={(e) => setPrintForm({ ...printForm, waktuSelesai: e.target.value })} /></div>
+                                    </div>
                                 </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
-                                    <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Nama Pengawas Ruang <span className="text-slate-400 font-normal">(Pisahkan koma jika &gt;1)</span></label><input type="text" placeholder="Contoh: Budi Santoso, S.Pd., Siti Aminah, S.Pd." className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.pengawas} onChange={(e) => setPrintForm({ ...printForm, pengawas: e.target.value })} /></div>
-                                    <div className="grid grid-cols-2 gap-3">
-                                        <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Jam Mulai</label><input type="time" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.waktuMulai} onChange={(e) => setPrintForm({ ...printForm, waktuMulai: e.target.value })} /></div>
-                                        <div><label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Jam Selesai</label><input type="time" className="w-full p-3 border border-slate-200 focus:border-indigo-400 rounded-xl bg-white outline-none font-semibold text-slate-700 shadow-sm text-sm" value={printForm.waktuSelesai} onChange={(e) => setPrintForm({ ...printForm, waktuSelesai: e.target.value })} /></div>
+
+                                {/* DAFTAR PENGAWAS RUANG (NAMA & NIP DIGUNAKAN PADA DAFTAR HADIR PENGAWAS, DAFTAR HADIR PESERTA & BERITA ACARA) */}
+                                <div className="bg-white p-4 border border-amber-200/90 rounded-xl space-y-3 shadow-2xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                                        <div>
+                                            <p className="text-xs font-extrabold text-amber-800 flex items-center gap-1.5">
+                                                <UserCog size={15} className="text-amber-600" />
+                                                Isian Nama Pengawas Ruang & NIP
+                                            </p>
+                                            <p className="text-[10.5px] text-slate-500 font-medium">
+                                                Digunakan otomatis pada Cetak Daftar Hadir Pengawas, Daftar Hadir Peserta, dan Berita Acara (ukuran kertas F4).
+                                            </p>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {getMyTeachers().length > 0 && (
+                                                <select
+                                                    value=""
+                                                    onChange={(e) => {
+                                                        const picked = getMyTeachers().find(t => String(t.id) === String(e.target.value));
+                                                        if (!picked) return;
+                                                        setPrintForm(prev => {
+                                                            const cur = Array.isArray(prev.proctorsList) && prev.proctorsList.length > 0 ? [...prev.proctorsList] : [{ name: '', nip: '' }];
+                                                            const emptyIdx = cur.findIndex(p => !String(p.name || '').trim());
+                                                            if (emptyIdx >= 0) cur[emptyIdx] = { name: picked.name, nip: picked.nip || '' };
+                                                            else cur.push({ name: picked.name, nip: picked.nip || '' });
+                                                            return { ...prev, proctorsList: cur, pengawas: cur.map(x => x.name).filter(Boolean).join(', ') };
+                                                        });
+                                                    }}
+                                                    className="p-1.5 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-700 outline-none cursor-pointer"
+                                                >
+                                                    <option value="">+ Isi Cepat dari Data Guru</option>
+                                                    {getMyTeachers().map(t => (
+                                                        <option key={t.id} value={t.id}>{t.name}{t.nip ? ` (${t.nip})` : ''}</option>
+                                                    ))}
+                                                </select>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setPrintForm(prev => ({
+                                                        ...prev,
+                                                        proctorsList: [...(prev.proctorsList || []), { name: '', nip: '' }]
+                                                    }))
+                                                }
+                                                className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+                                            >
+                                                <Plus size={13} /> Tambah Pengawas
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-2.5">
+                                        {(Array.isArray(printForm.proctorsList) && printForm.proctorsList.length > 0 ? printForm.proctorsList : [{ name: '', nip: '' }]).map((pr, pIdx) => (
+                                            <div key={pIdx} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                                                <div className="sm:col-span-6">
+                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1 ml-1">Nama Lengkap & Gelar Pengawas {pIdx + 1}</label>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="Contoh: Budi Santoso, S.Pd."
+                                                        value={pr.name}
+                                                        onChange={(e) => {
+                                                            const nextList = [...(printForm.proctorsList || [{ name: '', nip: '' }])];
+                                                            nextList[pIdx] = { ...nextList[pIdx], name: e.target.value };
+                                                            setPrintForm({
+                                                                ...printForm,
+                                                                proctorsList: nextList,
+                                                                pengawas: nextList.map(x => x.name).filter(Boolean).join(', ')
+                                                            });
+                                                        }}
+                                                        className="w-full p-2.5 border border-slate-200 focus:border-indigo-400 rounded-xl bg-slate-50 focus:bg-white outline-none font-semibold text-slate-800 text-sm"
+                                                    />
+                                                </div>
+                                                <div className={printForm.proctorsList?.length > 1 ? 'sm:col-span-5' : 'sm:col-span-6'}>
+                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1 ml-1">NIP Pengawas {pIdx + 1}</label>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="Contoh: 19850412 201001 1 008 (atau '-')"
+                                                        value={pr.nip}
+                                                        onChange={(e) => {
+                                                            const nextList = [...(printForm.proctorsList || [{ name: '', nip: '' }])];
+                                                            nextList[pIdx] = { ...nextList[pIdx], nip: e.target.value };
+                                                            setPrintForm({
+                                                                ...printForm,
+                                                                proctorsList: nextList,
+                                                                pengawasNip: nextList[0]?.nip || ''
+                                                            });
+                                                        }}
+                                                        className="w-full p-2.5 border border-slate-200 focus:border-indigo-400 rounded-xl bg-slate-50 focus:bg-white outline-none font-mono font-semibold text-slate-700 text-sm"
+                                                    />
+                                                </div>
+                                                {printForm.proctorsList?.length > 1 && (
+                                                    <div className="sm:col-span-1 pt-4 flex justify-end">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const nextList = printForm.proctorsList.filter((_, idx) => idx !== pIdx);
+                                                                setPrintForm({
+                                                                    ...printForm,
+                                                                    proctorsList: nextList,
+                                                                    pengawas: nextList.map(x => x.name).filter(Boolean).join(', ')
+                                                                });
+                                                            }}
+                                                            className="p-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors cursor-pointer"
+                                                            title="Hapus Pengawas Ini"
+                                                        >
+                                                            <Trash2 size={15} />
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ))}
                                     </div>
                                 </div>
                                 <div className="bg-white p-4 border border-slate-200 rounded-xl space-y-4">
@@ -8786,9 +9321,15 @@ Aturan Penting:
                                             )}
                                         </div>
 
-                                        <div className="space-y-1.5">
-                                            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider ml-1">Nama Lengkap & Gelar</label>
-                                            <input name="name" defaultValue={editingItem?.name} placeholder="Contoh: Budi Santoso, S.Pd" className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 outline-none focus:border-indigo-400 font-semibold text-slate-800 text-sm" required />
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                            <div className="space-y-1.5">
+                                                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider ml-1">Nama Lengkap & Gelar</label>
+                                                <input name="name" defaultValue={editingItem?.name} placeholder="Contoh: Budi Santoso, S.Pd" className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 outline-none focus:border-indigo-400 font-semibold text-slate-800 text-sm" required />
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider ml-1">NIP Guru (Untuk Cetakan Laporan)</label>
+                                                <input name="nip" defaultValue={editingItem?.nip || ''} placeholder="Contoh: 19850412 201001 1 008 (Opsional)" className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 outline-none focus:border-indigo-400 font-mono font-semibold text-slate-700 text-sm" />
+                                            </div>
                                         </div>
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                             <div className="space-y-1.5">

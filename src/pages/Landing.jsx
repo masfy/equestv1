@@ -319,8 +319,8 @@ export default function Landing({ onEnterApp }) {
 
         <div className="max-w-5xl mx-auto text-center relative z-10">
 
-          {/* 1. BADGE & ANIMASI TAGLINE DI BAGIAN ATAS (VERSI TERBARU) */}
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 mb-5 sm:mb-6">
+          {/* 1. BADGE VERSI TERBARU & ANIMASI KALIMAT BERGANTI DI BAWAH VERSI */}
+          <div className="flex flex-col items-center justify-center gap-2.5 mb-5 sm:mb-6">
             <motion.div
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
@@ -331,13 +331,13 @@ export default function Landing({ onEnterApp }) {
               <span className="text-[10.5px] sm:text-xs font-black tracking-wider uppercase bg-clip-text text-transparent bg-gradient-to-r from-indigo-700 via-purple-700 to-indigo-900">
                 e-Quest Enterprise
               </span>
-              <span className="text-[9px] font-extrabold text-white bg-gradient-to-r from-indigo-600 to-purple-600 px-2 py-0.5 rounded-full shadow-2xs">
-                v3.2 NextGen
+              <span className="text-[9px] font-extrabold text-white bg-gradient-to-r from-indigo-600 to-purple-600 px-2.5 py-0.5 rounded-full shadow-2xs">
+                v3.5 Pro TKA
               </span>
             </motion.div>
 
-            {/* ANIMASI TAGLINE BERGANTIAN (DI ATAS) */}
-            <div className="h-7 sm:h-8 flex items-center justify-center">
+            {/* ANIMASI KALIMAT BERGANTIAN (TEPAT DI BAWAH BADGE VERSI) */}
+            <div className="min-h-[30px] sm:min-h-[32px] flex items-center justify-center px-2">
               <AnimatePresence mode="wait">
                 <motion.div
                   key={wordIndex}
@@ -347,7 +347,7 @@ export default function Landing({ onEnterApp }) {
                   transition={{ duration: 0.35, ease: "easeOut" }}
                   className="text-[11px] sm:text-xs font-bold text-indigo-700/95 tracking-wide inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-indigo-50/90 border border-indigo-200/80 shadow-2xs"
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-ping" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-ping shrink-0" />
                   <span>{catchyHeadlines[wordIndex]}</span>
                 </motion.div>
               </AnimatePresence>
