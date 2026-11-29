@@ -6,7 +6,16 @@ import { aiService, DEFAULT_AI_MODEL, sanitizeModelId, parseAiJsonArray, normali
 import PwaInstallPrompt from './components/PwaInstallPrompt';
 import QrScannerModal, { StudentQrImage } from './components/QrScannerModal';
 import StudentCardsManager from './components/StudentCardsManager';
+import CollectiveAnalysisDashboard, { StudentAnswerDetailView } from './components/CollectiveAnalysisDashboard';
 import {
+    DEFAULT_TYPE_WEIGHTS,
+    QUESTION_TYPE_META,
+    ALL_QUESTION_TYPE_IDS,
+    normalizeQuestionType,
+    getQuestionTypeLabel,
+    getDefaultWeightForType,
+    normalizeSemesterValue,
+    formatSemesterLabel,
     extractBooleanStatements,
     prepareShuffledExamQuestions,
     evaluateQuestionAnswer,
@@ -202,7 +211,7 @@ const ConfirmModal = ({ isOpen, onClose, onConfirm, title, message }) => {
     );
 };
 
-const ImportModal = ({ isOpen, onClose, type, onImport, showToast, apiKey, aiModel, onSaveInlineApiKey }) => {
+const ImportModal = ({ isOpen, onClose, type, onImport, showToast, apiKey, aiModel, onSaveInlineApiKey, defaultSemester = 'Ganjil' }) => {
     const [loading, setLoading] = useState(false);
     const [progress, setProgress] = useState(0);
     const [statusText, setStatusText] = useState("");
@@ -212,6 +221,13 @@ const ImportModal = ({ isOpen, onClose, type, onImport, showToast, apiKey, aiMod
     const [summaryMessage, setSummaryMessage] = useState("");
     const [errorMessage, setErrorMessage] = useState("");
     const [inlineKeyInput, setInlineKeyInput] = useState("");
+    const [targetSemester, setTargetSemester] = useState(normalizeSemesterValue(defaultSemester, 'Ganjil'));
+
+    useEffect(() => {
+        if (isOpen) {
+            setTargetSemester(normalizeSemesterValue(defaultSemester, 'Ganjil'));
+        }
+    }, [isOpen, defaultSemester]);
 
     if (!isOpen) return null;
 
@@ -466,7 +482,7 @@ const ImportModal = ({ isOpen, onClose, type, onImport, showToast, apiKey, aiMod
                 const worksheet = workbook.Sheets[firstSheetName];
                 const json = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
 
-                const res = await onImport(type, false, selectedFile.name, json, null, effectiveKey);
+                const res = await onImport(type, false, selectedFile.name, json, null, effectiveKey, targetSemester);
                 clearInterval(interval);
                 if (res && res.success === false) {
                     setLoading(false);
@@ -486,7 +502,7 @@ const ImportModal = ({ isOpen, onClose, type, onImport, showToast, apiKey, aiMod
             }
         } else {
             try {
-                const res = await onImport(type, true, selectedFile.name, null, selectedFile, effectiveKey);
+                const res = await onImport(type, true, selectedFile.name, null, selectedFile, effectiveKey, targetSemester);
                 clearInterval(interval);
                 if (!res || res.success === false) {
                     setLoading(false);
@@ -566,7 +582,35 @@ const ImportModal = ({ isOpen, onClose, type, onImport, showToast, apiKey, aiMod
                     </div>
 
                     {type === 'Bank Soal' && (
-                        <div className="bg-gradient-to-r from-purple-50 to-fuchsia-50 p-4 rounded-2xl border border-purple-100 space-y-3 shadow-xs">
+                        <>
+                            <div className="bg-indigo-50/70 p-4 rounded-2xl border border-indigo-200/80 space-y-2">
+                                <label className="block text-[11px] font-extrabold text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
+                                    <Calendar size={14} className="text-indigo-600" /> Pilih Semester Bank Soal Tujuan
+                                </label>
+                                <div className="grid grid-cols-2 gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={loading}
+                                        onClick={() => setTargetSemester('Ganjil')}
+                                        className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${targetSemester === 'Ganjil' ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'}`}
+                                    >
+                                        Semester 1 (Ganjil)
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={loading}
+                                        onClick={() => setTargetSemester('Genap')}
+                                        className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${targetSemester === 'Genap' ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'}`}
+                                    >
+                                        Semester 2 (Genap)
+                                    </button>
+                                </div>
+                                <p className="text-[10px] text-indigo-700 font-medium">
+                                    Seluruh soal dari berkas ini akan disimpan khusus ke <strong>{formatSemesterLabel(targetSemester)}</strong>.
+                                </p>
+                            </div>
+
+                            <div className="bg-gradient-to-r from-purple-50 to-fuchsia-50 p-4 rounded-2xl border border-purple-100 space-y-3 shadow-xs">
                             <div className="flex items-start gap-3">
                                 <input type="checkbox" id="useAI" checked={useAI} onChange={() => setUseAI(!useAI)} disabled={loading} className="mt-1 w-4 h-4 accent-purple-600 rounded cursor-pointer disabled:opacity-50" />
                                 <div className="flex-1">
@@ -592,7 +636,8 @@ const ImportModal = ({ isOpen, onClose, type, onImport, showToast, apiKey, aiMod
                                     <p className="text-[10px] text-purple-700 font-medium">API Key akan langsung disimpan ke akun/sekolah Anda.</p>
                                 </div>
                             )}
-                        </div>
+                            </div>
+                        </>
                     )}
 
                     {errorMessage && (
@@ -1212,14 +1257,14 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
     // Akses Semester & Tahun Pelajaran yang Aktif Berdasarkan Sekolah yang Dipilih
     const currentActiveSchool = getActiveSchool();
-    const activeSemester = currentActiveSchool.semester || 'Ganjil';
+    const activeSemester = normalizeSemesterValue(currentActiveSchool.semester, 'Ganjil');
     const activeAcademicYear = currentActiveSchool.academicYear || '2026/2027';
 
-    // Model AI Generator & Filter Soal
+    // Model AI Generator & Filter Soal (Terpisah tegas antara Semester 1 Ganjil & Semester 2 Genap)
     const [availableAiModels, setAvailableAiModels] = useState([]);
     const [isCheckingAiKey, setIsCheckingAiKey] = useState(false);
     const [aiKeyStatus, setAiKeyStatus] = useState(null);
-    const [questionSemesterFilter, setQuestionSemesterFilter] = useState('active'); // 'active' | 'all' | 'Ganjil' | 'Genap'
+    const [questionSemesterFilter, setQuestionSemesterFilter] = useState(() => normalizeSemesterValue(currentActiveSchool.semester, 'Ganjil'));
 
     const [adminMenu, setAdminMenu] = useState('dashboard');
     const [sidebarExpanded, setSidebarExpanded] = useState(true);
@@ -1249,7 +1294,18 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [qrScannerOpen, setQrScannerOpen] = useState(false);
     const examFinishHandlerRef = useRef(null);
 
-    const [examBlueprint, setExamBlueprint] = useState({ subjectId: '', total: 25, durationMinutes: 90, lots: 20, mots: 50, hots: 30, semester: 'Ganjil', academicYear: '2026/2027' });
+    const [examBlueprint, setExamBlueprint] = useState({
+        subjectId: '',
+        total: 25,
+        durationMinutes: 90,
+        lots: 20,
+        mots: 50,
+        hots: 30,
+        semester: activeSemester,
+        academicYear: activeAcademicYear,
+        allowedTypes: [...ALL_QUESTION_TYPE_IDS],
+        typeWeights: { ...DEFAULT_TYPE_WEIGHTS }
+    });
 
     const [teacherSearch, setTeacherSearch] = useState('');
     const [teacherTypeFilter, setTeacherTypeFilter] = useState('all');
@@ -1268,6 +1324,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [analysisFilterSubject, setAnalysisFilterSubject] = useState('');
     const [selectedSubjectForQuestions, setSelectedSubjectForQuestions] = useState(null);
     const [questionFormType, setQuestionFormType] = useState('single');
+    const [questionWeightInput, setQuestionWeightInput] = useState(DEFAULT_TYPE_WEIGHTS.single);
     const [questionOptions, setQuestionOptions] = useState(['', '', '', '', '']);
     const [questionSingleKey, setQuestionSingleKey] = useState(0);
     const [questionMultiKeys, setQuestionMultiKeys] = useState(['0']);
@@ -1340,11 +1397,18 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [aiLoading, setAiLoading] = useState(false);
     const [aiDrafts, setAiDrafts] = useState([]);
 
-    // Sinkronkan Tahun Pelajaran, Semester, & Jenjang aktif pada e-Quest AI Studio TKA saat sekolah aktif dimuat / berganti
+    // Sinkronkan Tahun Pelajaran, Semester, & Jenjang aktif pada e-Quest AI Studio TKA, Bank Soal & Pusat Ujian saat sekolah aktif dimuat / berganti
     useEffect(() => {
+        const normSem = normalizeSemesterValue(activeSemester, 'Ganjil');
+        setQuestionSemesterFilter(normSem);
+        setExamBlueprint(prev => ({
+            ...prev,
+            semester: normSem,
+            academicYear: activeAcademicYear
+        }));
         setAiParams(prev => ({
             ...prev,
-            semester: activeSemester,
+            semester: normSem,
             academicYear: activeAcademicYear,
             jenjang: detectJenjangFromContext(
                 getMySubjects().find(s => String(s.id) === String(prev.subject)),
@@ -1680,8 +1744,13 @@ export default function App({ defaultLogin = 'student', onBack }) {
             setTempSchoolLogo(null);
         }
         if (type === 'question') {
-            const qType = item?.type || 'single';
+            const qType = normalizeQuestionType(item?.type || 'single');
             setQuestionFormType(qType);
+            setQuestionWeightInput(
+                (item?.weight && Number(item.weight) > 0 && (item?.id || Number(item.weight) !== 10))
+                    ? Number(item.weight)
+                    : getDefaultWeightForType(qType)
+            );
             setQuestionUseStimulus(Boolean(item?.stimulusId));
             setQuestionStimulusId(item?.stimulusId ? String(item.stimulusId) : '');
 
@@ -2247,14 +2316,27 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 return;
             }
 
-            const examSem = exam.semester || activeSemester;
+            const examSem = normalizeSemesterValue(exam.semester || activeSemester, 'Ganjil');
             const examYr = exam.academicYear || activeAcademicYear;
             const durationMins = Math.max(1, parseInt(exam.durationMinutes || exam.blueprint?.durationMinutes) || 90);
+            const examAllowedTypes = Array.isArray(exam.allowedTypes) && exam.allowedTypes.length > 0
+                ? exam.allowedTypes
+                : (Array.isArray(exam.blueprint?.allowedTypes) && exam.blueprint.allowedTypes.length > 0 ? exam.blueprint.allowedTypes : [...ALL_QUESTION_TYPE_IDS]);
+            const examTypeWeights = exam.typeWeights || exam.blueprint?.typeWeights || { ...DEFAULT_TYPE_WEIGHTS };
 
             const alreadyTaken = results.find(r => r.studentName === currentUser.name && r.subject === subjectObj.name && r.token === exam.token);
             if (alreadyTaken) {
                 setStudentScore(alreadyTaken.score);
-                setCurrentExamSubject({ ...subjectObj, token: exam.token, blueprint: exam.blueprint, durationMinutes: durationMins, semester: examSem, academicYear: examYr });
+                setCurrentExamSubject({
+                    ...subjectObj,
+                    token: exam.token,
+                    blueprint: exam.blueprint,
+                    durationMinutes: durationMins,
+                    semester: examSem,
+                    academicYear: examYr,
+                    allowedTypes: examAllowedTypes,
+                    typeWeights: examTypeWeights
+                });
                 setStudentStep('result');
                 showToast("Anda sudah menyelesaikan sesi ujian ini.", "success");
                 return;
@@ -2266,7 +2348,9 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 blueprint: exam.blueprint,
                 durationMinutes: durationMins,
                 semester: examSem,
-                academicYear: examYr
+                academicYear: examYr,
+                allowedTypes: examAllowedTypes,
+                typeWeights: examTypeWeights
             });
             setExamAnswers({});
             setCurrentQIndex(0);
@@ -2277,11 +2361,20 @@ export default function App({ defaultLogin = 'student', onBack }) {
     };
 
     const handleStudentFinish = (answers) => {
-        const examSem = currentExamSubject?.semester || activeSemester;
+        const examSem = normalizeSemesterValue(currentExamSubject?.semester || activeSemester, 'Ganjil');
         const examYr = currentExamSubject?.academicYear || activeAcademicYear;
+        const examAllowedTypes = Array.isArray(currentExamSubject?.allowedTypes) && currentExamSubject.allowedTypes.length > 0
+            ? currentExamSubject.allowedTypes
+            : [...ALL_QUESTION_TYPE_IDS];
+        const examTypeWeights = currentExamSubject?.typeWeights || currentExamSubject?.blueprint?.typeWeights || { ...DEFAULT_TYPE_WEIGHTS };
+
         const examQuestions = shuffledExamQuestions.length > 0
             ? shuffledExamQuestions
-            : getMyQuestions().filter(q => q.subjectId === currentExamSubject?.id && ((q.semester || activeSemester).toLowerCase() === examSem.toLowerCase()));
+            : getMyQuestions().filter(q =>
+                q.subjectId === currentExamSubject?.id &&
+                normalizeSemesterValue(q.semester, 'Ganjil') === examSem &&
+                examAllowedTypes.includes(normalizeQuestionType(q.type))
+            );
 
         let earned = 0;
         let max = 0;
@@ -2289,7 +2382,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         let rawAnswersMap = {};
 
         examQuestions.forEach((q, i) => {
-            const evalRes = evaluateQuestionAnswer(q, answers?.[i]);
+            const evalRes = evaluateQuestionAnswer(q, answers?.[i], undefined, examTypeWeights);
             max += evalRes.weight;
             earned += evalRes.earned;
             earnedScores[q.id] = evalRes.earned;
@@ -2313,6 +2406,8 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 score: finalScore,
                 semester: examSem,
                 academicYear: examYr,
+                typeWeights: examTypeWeights,
+                allowedTypes: examAllowedTypes,
                 totalWeight: max,
                 earnedTotal: earned,
                 earnedScores,
@@ -2614,22 +2709,22 @@ export default function App({ defaultLogin = 'student', onBack }) {
             const chosenStimulusId = questionUseStimulus && questionStimulusId ? parseInt(questionStimulusId) : null;
 
             const newQ = {
-                id: editingItem ? editingItem.id : Date.now(),
+                id: editingItem?.id ? editingItem.id : Date.now(),
                 subjectId: parseInt(d.subjectId),
                 type: qType,
                 text: (d.text || '').trim(),
                 options: optionsData,
                 correct: correctData,
                 difficulty: d.difficulty,
-                weight: parseInt(d.weight) || 10,
+                weight: Math.max(1, parseFloat(d.weight || questionWeightInput) || getDefaultWeightForType(qType)),
                 indicator: d.indicator,
                 image: d.image,
                 stimulusId: chosenStimulusId,
-                semester: d.semester || activeSemester,
+                semester: normalizeSemesterValue(d.semester || questionSemesterFilter || activeSemester, 'Ganjil'),
                 academicYear: d.academicYear || activeAcademicYear,
                 schoolId: editingItem?.schoolId || currentSchoolId
             };
-            setQuestions(p => { const next = editingItem ? p.map(i => i.id === newQ.id ? newQ : i) : [...p, newQ]; updateGlobalState({ questions: next }); return next; });
+            setQuestions(p => { const next = editingItem?.id ? p.map(i => i.id === newQ.id ? newQ : i) : [...p, newQ]; updateGlobalState({ questions: next }); return next; });
         } else if (modalType === 'stimulus') {
             const currentSchoolId = getActiveSchoolId();
             const rawLines = (d.tableDataRaw || stimulusTableRaw || '').trim();
@@ -2706,7 +2801,6 @@ export default function App({ defaultLogin = 'student', onBack }) {
         } else if (modalType === 'verify') {
             const studentResult = results.find(r => r.id === editingItem.id);
             if (studentResult) {
-                let newEarnedTotal = 0;
                 const newEarnedScores = { ...(studentResult.earnedScores || {}) };
 
                 Object.keys(d).forEach(k => {
@@ -2717,11 +2811,16 @@ export default function App({ defaultLogin = 'student', onBack }) {
                     }
                 });
 
-                newEarnedTotal = Math.round(Object.values(newEarnedScores).reduce((a, b) => a + Number(b || 0), 0) * 100) / 100;
-                const newScore = studentResult.totalWeight > 0 ? Math.round(((newEarnedTotal / studentResult.totalWeight) * 100) * 100) / 100 : 0;
+                const subjQs = getQuestionsForResultItem(studentResult);
+                const baseAnalysis = analyzeStudentResult({ ...studentResult, earnedScores: newEarnedScores, verified: true, score: undefined }, subjQs);
+                const resolvedTotalWeight = baseAnalysis.totalWeight > 0 ? baseAnalysis.totalWeight : (Number(studentResult.totalWeight) || 0);
+                const newEarnedTotal = baseAnalysis.totalWeight > 0
+                    ? baseAnalysis.earnedTotal
+                    : Math.round(Object.values(newEarnedScores).reduce((a, b) => a + Number(b || 0), 0) * 100) / 100;
+                const newScore = resolvedTotalWeight > 0 ? Math.round(((newEarnedTotal / resolvedTotalWeight) * 100) * 100) / 100 : 0;
 
                 setResults(p => {
-                    const next = p.map(r => r.id === studentResult.id ? { ...r, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true } : r);
+                    const next = p.map(r => r.id === studentResult.id ? { ...r, totalWeight: resolvedTotalWeight, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true } : r);
                     updateGlobalState({ results: next });
                     return next;
                 });
@@ -2757,6 +2856,15 @@ export default function App({ defaultLogin = 'student', onBack }) {
         }
         if (type === 'question') setQuestions(p => { const next = p.filter(i => i.id !== id); updateGlobalState({ questions: next }); return next; });
         if (type === 'clear_subject') setQuestions(p => { const next = p.filter(i => i.subjectId !== id); updateGlobalState({ questions: next }); return next; });
+        if (type === 'clear_subject_semester' && id && typeof id === 'object') {
+            const targetSubId = id.subjectId;
+            const targetSem = normalizeSemesterValue(id.semester, 'Ganjil');
+            setQuestions(p => {
+                const next = p.filter(i => !(i.subjectId === targetSubId && normalizeSemesterValue(i.semester, 'Ganjil') === targetSem));
+                updateGlobalState({ questions: next });
+                return next;
+            });
+        }
         if (type === 'result') {
             let sid = null;
             setResults(p => {
@@ -2773,20 +2881,50 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
     const generateNewToken = (e) => {
         e.preventDefault();
-        if (!examBlueprint.subjectId) return showToast("Pilih Mapel!", "error");
+        if (!examBlueprint.subjectId) return showToast("Pilih Mata Pelajaran terlebih dahulu!", "error");
         const totalPct = parseInt(examBlueprint.lots) + parseInt(examBlueprint.mots) + parseInt(examBlueprint.hots);
-        if (totalPct !== 100) return showToast("Total Proporsi Kognitif harus 100%!", "error");
+        if (totalPct !== 100) return showToast("Total Proporsi Kognitif harus tepat 100%!", "error");
+
+        const sem = normalizeSemesterValue(examBlueprint.semester || activeSemester, 'Ganjil');
+        const yr = examBlueprint.academicYear || activeAcademicYear;
+        const selectedTypes = Array.isArray(examBlueprint.allowedTypes) ? examBlueprint.allowedTypes.filter(Boolean) : [];
+        if (selectedTypes.length === 0) {
+            return showToast("Pilih minimal 1 Tipe Soal yang akan ditampilkan saat ujian!", "error");
+        }
+
+        const sanitizedWeights = {};
+        QUESTION_TYPE_META.forEach(m => {
+            const rawVal = Number(examBlueprint.typeWeights?.[m.id]);
+            sanitizedWeights[m.id] = rawVal > 0 ? rawVal : m.defaultWeight;
+        });
+
+        const matchingBankCount = getMyQuestions().filter(q =>
+            q.subjectId === parseInt(examBlueprint.subjectId) &&
+            normalizeSemesterValue(q.semester, 'Ganjil') === sem &&
+            selectedTypes.includes(normalizeQuestionType(q.type))
+        ).length;
+
+        if (matchingBankCount === 0) {
+            return showToast(`Tidak ada soal di Bank Soal ${formatSemesterLabel(sem)} untuk tipe soal yang dipilih!`, "error");
+        }
 
         const durationMins = Math.max(5, parseInt(examBlueprint.durationMinutes) || 90);
         const newToken = Math.random().toString(36).substring(2, 8).toUpperCase();
-        const sem = examBlueprint.semester || activeSemester;
-        const yr = examBlueprint.academicYear || activeAcademicYear;
         setActiveExams(prev => {
             const next = [...prev, {
                 token: newToken,
                 subjectId: parseInt(examBlueprint.subjectId),
                 durationMinutes: durationMins,
-                blueprint: { ...examBlueprint, durationMinutes: durationMins },
+                allowedTypes: selectedTypes,
+                typeWeights: sanitizedWeights,
+                blueprint: {
+                    ...examBlueprint,
+                    semester: sem,
+                    academicYear: yr,
+                    durationMinutes: durationMins,
+                    allowedTypes: selectedTypes,
+                    typeWeights: sanitizedWeights
+                },
                 semester: sem,
                 academicYear: yr,
                 schoolId: getActiveSchoolId()
@@ -2794,8 +2932,16 @@ export default function App({ defaultLogin = 'student', onBack }) {
             updateGlobalState({ activeExams: next });
             return next;
         });
-        setExamBlueprint({ subjectId: '', total: 25, durationMinutes: durationMins, lots: 20, mots: 50, hots: 30, semester: activeSemester, academicYear: activeAcademicYear });
-        showToast(`Ujian diaktifkan! Token: ${newToken} • Durasi: ${durationMins} Menit`);
+        setExamBlueprint(prev => ({
+            ...prev,
+            subjectId: '',
+            durationMinutes: durationMins,
+            semester: sem,
+            academicYear: yr,
+            allowedTypes: selectedTypes,
+            typeWeights: sanitizedWeights
+        }));
+        showToast(`Ujian ${formatSemesterLabel(sem)} aktif! Token: ${newToken} (${matchingBankCount} soal siap diacak)`);
     };
 
     const stopExam = (token) => {
@@ -2837,7 +2983,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
         setAiLoading(true);
 
-        const targetSem = aiParams.semester || activeSemester;
+        const targetSem = normalizeSemesterValue(aiParams.semester || activeSemester, 'Ganjil');
         const targetYear = aiParams.academicYear || activeAcademicYear;
         const subObj = getMySubjects().find(s => s.id === parseInt(aiParams.subject));
         const activeJenjang = aiParams.jenjang || detectJenjangFromContext(subObj, currentActiveSchool);
@@ -2878,7 +3024,7 @@ Format Output WAJIB berupa Array JSON murni (tanpa blok markdown \`\`\`json) den
     "tkaCompetency": "Kompetensi / Level & Proses Berpikir TKA yang diukur",
     "indicator": "Disajikan wacana/konteks ..., peserta didik dapat ...",
     "difficulty": "LOTS|MOTS|HOTS",
-    "weight": 10,
+    "weight": 2,
     "stimulusTitle": "Judul Wacana / Tabel Kontekstual TKA (kosongkan jika tidak memakai wacana)",
     "stimulusType": "text|table",
     "stimulusContent": "Isi wacana kontekstual atau tabel dipisah | per kolom dan \\n per baris",
@@ -2887,7 +3033,8 @@ Format Output WAJIB berupa Array JSON murni (tanpa blok markdown \`\`\`json) den
     "correct": "0"
   }
 ]
-Aturan Kunci Jawaban:
+Aturan Bobot Poin & Kunci Jawaban:
+- Bedakan "weight" (bobot poin) sesuai tipe soal: single = 2, boolean = 3, short = 3, multiple = 4, matching = 4, essay = 6.
 - "correct" untuk single adalah index angka string ("0" s/d "${(currentActiveSchool.optionCount || 5) - 1}").
 - "correct" untuk multiple adalah daftar index dipisah koma (misal "0,2").
 - "correct" untuk boolean adalah rangkaian "B" dan "S" dipisah koma sesuai urutan pernyataan di "options" (misal "B,S,B").
@@ -2925,7 +3072,7 @@ Aturan Kunci Jawaban:
     };
 
     const saveAIDrafts = () => {
-        const targetSem = aiParams.semester || activeSemester;
+        const targetSem = normalizeSemesterValue(aiParams.semester || activeSemester, 'Ganjil');
         const targetYear = aiParams.academicYear || activeAcademicYear;
         const curSchoolId = getActiveSchoolId();
         const subId = parseInt(aiParams.subject);
@@ -3322,8 +3469,9 @@ Aturan Kunci Jawaban:
         }
     };
 
-    const processImport = async (type, useAI, fileName, parsedRows, rawFile, overrideApiKey = '') => {
+    const processImport = async (type, useAI, fileName, parsedRows, rawFile, overrideApiKey = '', importSemester = '') => {
         const curSchoolId = getActiveSchoolId();
+        const resolvedImportSem = normalizeSemesterValue(importSemester || questionSemesterFilter || activeSemester, 'Ganjil');
         if (type === 'Data Murid' && parsedRows) {
             if (parsedRows.length <= 1) {
                 showToast("File Excel kosong atau format salah", "error");
@@ -3498,13 +3646,13 @@ Aturan Kunci Jawaban:
                         subjectId: subId,
                         type: qType,
                         difficulty: String(cols[1] || 'MOTS').toUpperCase().trim(),
-                        weight: parseInt(cols[2]) || 10,
+                        weight: (parseInt(cols[2]) > 0 && parseInt(cols[2]) !== 10) ? parseInt(cols[2]) : getDefaultWeightForType(qType),
                         indicator: String(cols[3] || '').trim(),
                         text: qText,
                         options: optionsArr,
                         correct: corrAns,
                         stimulusId: linkedStimulusId,
-                        semester: activeSemester,
+                        semester: resolvedImportSem,
                         academicYear: activeAcademicYear,
                         schoolId: curSchoolId
                     });
@@ -3515,8 +3663,9 @@ Aturan Kunci Jawaban:
                     updateGlobalState({ stimuli: nextStimuli });
                 }
                 setQuestions(p => { const next = [...p, ...newQuestions]; updateGlobalState({ questions: next }); return next; });
+                setQuestionSemesterFilter(resolvedImportSem);
                 const stimNote = stimuliCreatedCount > 0 ? ` beserta ${stimuliCreatedCount} stimulus baru` : '';
-                const msg = `Berhasil mengimpor ${newQuestions.length} butir soal${stimNote} dari Excel!`;
+                const msg = `Berhasil mengimpor ${newQuestions.length} butir soal${stimNote} ke ${formatSemesterLabel(resolvedImportSem)}!`;
                 showToast(msg, "success");
                 return { success: true, count: newQuestions.length, message: msg };
             } else if (useAI && rawFile) {
@@ -3606,7 +3755,7 @@ Aturan Penting:
                             id: baseTs + idx,
                             subjectId: subId,
                             stimulusId: linkedStimulusId,
-                            semester: activeSemester,
+                            semester: resolvedImportSem,
                             academicYear: activeAcademicYear,
                             schoolId: curSchoolId
                         };
@@ -3617,8 +3766,9 @@ Aturan Penting:
                         updateGlobalState({ stimuli: nextStimuli });
                     }
                     setQuestions(prev => { const next = [...prev, ...newQuestions]; updateGlobalState({ questions: next }); return next; });
+                    setQuestionSemesterFilter(resolvedImportSem);
                     const stimInfo = stimuliCreatedCount > 0 ? ` (+${stimuliCreatedCount} stimulus)` : '';
-                    const msg = `AI (${usedModel}) berhasil mengekstrak ${newQuestions.length} butir soal${stimInfo} ke Bank Soal!`;
+                    const msg = `AI (${usedModel}) berhasil mengekstrak ${newQuestions.length} butir soal${stimInfo} ke ${formatSemesterLabel(resolvedImportSem)}!`;
                     showToast(msg, "success");
                     return { success: true, count: newQuestions.length, message: msg };
                 } catch (err) {
@@ -3929,9 +4079,21 @@ Aturan Penting:
     );
 
     if (role === 'student') {
-        const activeExamSemester = currentExamSubject?.semester || activeSemester;
+        const activeExamSemester = normalizeSemesterValue(currentExamSubject?.semester || activeSemester, 'Ganjil');
         const activeExamYear = currentExamSubject?.academicYear || activeAcademicYear;
-        const stdQuestions = studentStep === 'exam' ? shuffledExamQuestions : getMyQuestions().filter(q => q.subjectId === currentExamSubject?.id && ((q.semester || activeSemester).toLowerCase() === activeExamSemester.toLowerCase()));
+        const allowedExamTypes = Array.isArray(currentExamSubject?.allowedTypes) && currentExamSubject.allowedTypes.length > 0
+            ? currentExamSubject.allowedTypes
+            : (Array.isArray(currentExamSubject?.blueprint?.allowedTypes) && currentExamSubject.blueprint.allowedTypes.length > 0
+                ? currentExamSubject.blueprint.allowedTypes
+                : [...ALL_QUESTION_TYPE_IDS]);
+        const examTypeWeights = currentExamSubject?.typeWeights || currentExamSubject?.blueprint?.typeWeights || { ...DEFAULT_TYPE_WEIGHTS };
+        const stdQuestions = studentStep === 'exam'
+            ? shuffledExamQuestions
+            : getMyQuestions().filter(q =>
+                q.subjectId === currentExamSubject?.id &&
+                normalizeSemesterValue(q.semester, 'Ganjil') === activeExamSemester &&
+                allowedExamTypes.includes(normalizeQuestionType(q.type))
+            );
         return (
             <div className="min-h-screen bg-slate-50 font-sans">
                 <div className="fixed top-4 right-4 z-[999] flex flex-col gap-2">{toasts.map(t => <Toast key={t.id} {...t} onClose={() => removeToast(t.id)} />)}</div>
@@ -3963,16 +4125,16 @@ Aturan Penting:
                         </form>
                     </div>
                 ) : studentStep === 'biodata' ? (
-                    <div className="min-h-screen flex items-center justify-center p-6"><div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden border border-slate-100"><div className="bg-indigo-600 p-6 text-white flex justify-between items-center"><div><h1 className="text-lg font-bold">Konfirmasi Data</h1><p className="text-indigo-200 text-xs mt-1">{currentActiveSchool?.name || 'Cek data sebelum ujian'}</p></div><User className="w-10 h-10 bg-indigo-500/50 p-2 rounded-xl" /></div><div className="p-6 space-y-6"><div className="bg-slate-50 rounded-xl p-5 space-y-3 border border-slate-100"><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Nama</span><span className="font-bold text-slate-800">{currentUser.name}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">NISN</span><span className="font-bold font-mono text-indigo-600">{currentUser.nisn || currentUser.nis}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Kelas</span><span className="font-bold text-slate-800">{currentUser.class}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Ujian Aktif</span><span className="font-bold text-indigo-600">{currentExamSubject?.name}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Waktu Ujian</span><span className="font-bold text-rose-600 flex items-center gap-1"><Timer size={14} /> {currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes || 90} Menit</span></div><div className="flex justify-between"><span className="text-slate-500 text-sm">Semester Ujian</span><span className="font-bold text-purple-700">Semester {activeExamSemester} ({activeExamYear})</span></div></div><button onClick={() => {
-                        const targetSemester = activeExamSemester.toLowerCase();
+                    <div className="min-h-screen flex items-center justify-center p-6"><div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden border border-slate-100"><div className="bg-indigo-600 p-6 text-white flex justify-between items-center"><div><h1 className="text-lg font-bold">Konfirmasi Data</h1><p className="text-indigo-200 text-xs mt-1">{currentActiveSchool?.name || 'Cek data sebelum ujian'}</p></div><User className="w-10 h-10 bg-indigo-500/50 p-2 rounded-xl" /></div><div className="p-6 space-y-6"><div className="bg-slate-50 rounded-xl p-5 space-y-3 border border-slate-100"><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Nama</span><span className="font-bold text-slate-800">{currentUser.name}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">NISN</span><span className="font-bold font-mono text-indigo-600">{currentUser.nisn || currentUser.nis}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Kelas</span><span className="font-bold text-slate-800">{currentUser.class}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Ujian Aktif</span><span className="font-bold text-indigo-600">{currentExamSubject?.name}</span></div><div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-500 text-sm">Waktu Ujian</span><span className="font-bold text-rose-600 flex items-center gap-1"><Timer size={14} /> {currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes || 90} Menit</span></div><div className="flex justify-between"><span className="text-slate-500 text-sm">Semester Ujian</span><span className="font-bold text-purple-700">{formatSemesterLabel(activeExamSemester)} ({activeExamYear})</span></div></div><button onClick={() => {
                         const baseQ = getMyQuestions().filter(q => {
                             const matchSubject = q.subjectId === currentExamSubject?.id;
-                            const qSem = (q.semester || activeSemester).toLowerCase();
-                            return matchSubject && (qSem === targetSemester);
+                            const matchSem = normalizeSemesterValue(q.semester, 'Ganjil') === activeExamSemester;
+                            const matchType = allowedExamTypes.includes(normalizeQuestionType(q.type));
+                            return matchSubject && matchSem && matchType;
                         });
 
                         if (baseQ.length === 0) {
-                            showToast(`Belum ada butir soal untuk mata pelajaran ini pada Semester ${activeExamSemester}. Silakan hubungi pengawas / guru.`, "error");
+                            showToast(`Belum ada butir soal untuk mata pelajaran ini pada ${formatSemesterLabel(activeExamSemester)} sesuai tipe soal yang diaktifkan. Silakan hubungi pengawas / guru.`, "error");
                             return;
                         }
 
@@ -3997,7 +4159,7 @@ Aturan Penting:
                             finalQuestions = picked;
                         }
 
-                        const shuffled = prepareShuffledExamQuestions(finalQuestions);
+                        const shuffled = prepareShuffledExamQuestions(finalQuestions, examTypeWeights);
                         const durationSeconds = Math.max(1, parseInt(currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes) || 90) * 60;
                         setShuffledExamQuestions(shuffled);
                         setExamTimeLeft(durationSeconds);
@@ -4020,9 +4182,16 @@ Aturan Penting:
                                     <>
                                         <div className="w-full max-w-3xl flex-1 flex flex-col gap-6">
                                             <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200 w-full">
-                                                <div className="flex justify-between items-center mb-6 border-b border-slate-100 pb-4">
-                                                    <h2 className="text-lg font-bold text-slate-800">Soal {currentQIndex + 1} dari {stdQuestions.length}</h2>
-                                                    <div className="bg-indigo-50 text-indigo-700 px-3 py-1 rounded-lg font-bold text-sm">Bobot: {stdQuestions[currentQIndex].weight}</div>
+                                                <div className="flex flex-wrap justify-between items-center gap-2 mb-6 border-b border-slate-100 pb-4">
+                                                    <div className="flex items-center gap-2.5">
+                                                        <h2 className="text-lg font-bold text-slate-800">Soal {currentQIndex + 1} dari {stdQuestions.length}</h2>
+                                                        <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 text-xs font-extrabold">
+                                                            {getQuestionTypeLabel(stdQuestions[currentQIndex].type)}
+                                                        </span>
+                                                    </div>
+                                                    <div className="bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1 rounded-lg font-extrabold text-sm">
+                                                        Bobot: {stdQuestions[currentQIndex].weight} Poin
+                                                    </div>
                                                 </div>
 
                                                 {/* BLOK STIMULUS SOAL SISWA */}
@@ -4338,7 +4507,7 @@ Aturan Penting:
             <div className="fixed top-6 right-6 z-[999] flex flex-col gap-3">{toasts.map(t => <Toast key={t.id} {...t} onClose={() => removeToast(t.id)} />)}</div>
 
             <ConfirmModal isOpen={deleteConfig.isOpen} onClose={() => setDeleteConfig({ isOpen: false, type: '', id: null })} onConfirm={confirmDelete} title="Konfirmasi Hapus" message="Data yang dihapus tidak bisa dikembalikan." />
-            <ImportModal isOpen={importModalConfig.isOpen} type={importModalConfig.type} showToast={showToast} onClose={() => setImportModalConfig({ isOpen: false, type: '' })} onImport={processImport} apiKey={effectiveApiKey} aiModel={effectiveAiModel || DEFAULT_AI_MODEL} onSaveInlineApiKey={handleQuickSaveApiKey} />
+            <ImportModal isOpen={importModalConfig.isOpen} type={importModalConfig.type} showToast={showToast} onClose={() => setImportModalConfig({ isOpen: false, type: '' })} onImport={processImport} apiKey={effectiveApiKey} aiModel={effectiveAiModel || DEFAULT_AI_MODEL} onSaveInlineApiKey={handleQuickSaveApiKey} defaultSemester={questionSemesterFilter || activeSemester} />
 
             {/* E-QUEST AI STUDIO TKA OVERLAY */}
             {aiWizardOpen && (
@@ -4612,14 +4781,14 @@ Aturan Penting:
 
                                             <div className="grid grid-cols-2 gap-3">
                                                 <div>
-                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Semester Aktif</label>
+                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Semester Bank Soal</label>
                                                     <select
-                                                        value={aiParams.semester || activeSemester}
+                                                        value={normalizeSemesterValue(aiParams.semester || activeSemester, 'Ganjil')}
                                                         onChange={e => setAiParams({ ...aiParams, semester: e.target.value })}
                                                         className="w-full p-3 border border-slate-200 rounded-xl outline-none focus:border-indigo-500 bg-slate-50 font-semibold text-sm text-slate-700"
                                                     >
-                                                        <option value="Ganjil">Semester Ganjil</option>
-                                                        <option value="Genap">Semester Genap</option>
+                                                        <option value="Ganjil">Semester 1 (Ganjil)</option>
+                                                        <option value="Genap">Semester 2 (Genap)</option>
                                                     </select>
                                                 </div>
                                                 <div>
@@ -6330,7 +6499,8 @@ Aturan Penting:
                                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                                     {filteredSubjectsList.map(i => {
                                         const isArchived = i.academicYear && i.academicYear !== activeAcademicYear;
-                                        const qCount = getMyQuestions().filter(q => q.subjectId === i.id).length;
+                                        const qCountGanjil = getMyQuestions().filter(q => q.subjectId === i.id && normalizeSemesterValue(q.semester, 'Ganjil') === 'Ganjil').length;
+                                        const qCountGenap = getMyQuestions().filter(q => q.subjectId === i.id && normalizeSemesterValue(q.semester, 'Ganjil') === 'Genap').length;
                                         return (
                                             <div key={i.id} className="bg-white border border-slate-200 p-5 rounded-2xl shadow-xs hover:shadow-md transition-all relative flex flex-col justify-between group">
                                                 {(role === 'admin' || (role === 'guru' && (i.teacherId === currentUser.id || currentUser?.teacherType === 'guru_kelas'))) && (
@@ -6356,12 +6526,59 @@ Aturan Penting:
                                                         <BookOpen size={22} />
                                                     </div>
                                                     <h4 className="font-extrabold text-lg text-slate-900 mb-1 leading-snug">{i.name}</h4>
-                                                    <div className="flex flex-wrap gap-1.5 mb-4">
+                                                    <div className="flex flex-wrap gap-1.5 mb-3">
                                                         <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase border border-slate-200">{i.class}</span>
                                                         <span className="bg-indigo-50 text-indigo-700 border border-indigo-100 px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase font-mono">{i.code}</span>
                                                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${!isArchived ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
                                                             TP {i.academicYear || activeAcademicYear}
                                                         </span>
+                                                    </div>
+
+                                                    {/* Akomodasi Bank Soal Semester 1 (Ganjil) & Semester 2 (Genap) */}
+                                                    <div className="grid grid-cols-2 gap-2 mb-3">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setSelectedSubjectForQuestions(i);
+                                                                setQuestionSemesterFilter('Ganjil');
+                                                                setAdminMenu('questions');
+                                                            }}
+                                                            className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                                                activeSemester === 'Ganjil'
+                                                                    ? 'bg-indigo-50/90 border-indigo-300 ring-1 ring-indigo-200'
+                                                                    : 'bg-slate-50 border-slate-200 hover:border-indigo-200'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center justify-between gap-1">
+                                                                <span className="text-[10px] font-extrabold text-slate-700">Sem. 1 (Ganjil)</span>
+                                                                {activeSemester === 'Ganjil' && (
+                                                                    <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-600 text-white">Aktif</span>
+                                                                )}
+                                                            </div>
+                                                            <p className="text-xs font-black text-indigo-700 mt-1">{qCountGanjil} Soal</p>
+                                                        </button>
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setSelectedSubjectForQuestions(i);
+                                                                setQuestionSemesterFilter('Genap');
+                                                                setAdminMenu('questions');
+                                                            }}
+                                                            className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                                                activeSemester === 'Genap'
+                                                                    ? 'bg-emerald-50/90 border-emerald-300 ring-1 ring-emerald-200'
+                                                                    : 'bg-slate-50 border-slate-200 hover:border-emerald-200'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center justify-between gap-1">
+                                                                <span className="text-[10px] font-extrabold text-slate-700">Sem. 2 (Genap)</span>
+                                                                {activeSemester === 'Genap' && (
+                                                                    <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-600 text-white">Aktif</span>
+                                                                )}
+                                                            </div>
+                                                            <p className="text-xs font-black text-emerald-700 mt-1">{qCountGenap} Soal</p>
+                                                        </button>
                                                     </div>
                                                 </div>
 
@@ -6373,10 +6590,14 @@ Aturan Penting:
                                                         </p>
                                                     </div>
                                                     <button
-                                                        onClick={() => { setSelectedSubjectForQuestions(i); setAdminMenu('questions'); }}
-                                                        className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs"
+                                                        onClick={() => {
+                                                            setSelectedSubjectForQuestions(i);
+                                                            setQuestionSemesterFilter(activeSemester);
+                                                            setAdminMenu('questions');
+                                                        }}
+                                                        className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs"
                                                     >
-                                                        <span>Bank Soal ({qCount})</span>
+                                                        <span>Kelola Soal</span>
                                                         <ChevronRight size={13} />
                                                     </button>
                                                 </div>
@@ -6459,8 +6680,8 @@ Aturan Penting:
                                 ) : (
                                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
                                         {filteredBankSubjects.map((s, idx) => {
-                                            const qCountActive = getMyQuestions().filter(q => q.subjectId === s.id && (!q.semester || q.semester.toLowerCase() === activeSemester.toLowerCase())).length;
-                                            const qCountTotal = getMyQuestions().filter(q => q.subjectId === s.id).length;
+                                            const qCountSem1 = getMyQuestions().filter(q => q.subjectId === s.id && normalizeSemesterValue(q.semester, 'Ganjil') === 'Ganjil').length;
+                                            const qCountSem2 = getMyQuestions().filter(q => q.subjectId === s.id && normalizeSemesterValue(q.semester, 'Ganjil') === 'Genap').length;
                                             const colors = [
                                                 'bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-blue-500/20',
                                                 'bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-emerald-500/20',
@@ -6472,7 +6693,10 @@ Aturan Penting:
                                             return (
                                                 <div
                                                     key={s.id}
-                                                    onClick={() => setSelectedSubjectForQuestions(s)}
+                                                    onClick={() => {
+                                                        setSelectedSubjectForQuestions(s);
+                                                        setQuestionSemesterFilter(activeSemester);
+                                                    }}
                                                     className={`${colorClass} p-5 sm:p-6 rounded-3xl shadow-md text-left group transition-all hover:-translate-y-1 cursor-pointer relative overflow-hidden border border-white/15`}
                                                 >
                                                     <div className="absolute -right-4 -top-4 opacity-10 transform group-hover:scale-110 transition-transform duration-500 pointer-events-none">
@@ -6487,9 +6711,35 @@ Aturan Penting:
                                                         <span className="bg-black/20 backdrop-blur-sm px-2.5 py-0.5 rounded-lg text-[10px] font-bold tracking-wider uppercase border border-white/10 font-mono">{s.code}</span>
                                                         <span className="bg-white/20 backdrop-blur-sm px-2.5 py-0.5 rounded-lg text-[10px] font-bold tracking-wider border border-white/20">TP {s.academicYear || activeAcademicYear}</span>
                                                     </div>
-                                                    <div className="bg-white text-slate-800 rounded-xl p-3 text-xs font-bold flex items-center justify-between relative z-10 shadow-sm">
-                                                        <span className="text-slate-600">Soal Sem. {activeSemester}</span>
-                                                        <span className="bg-indigo-50 px-2.5 py-1 rounded-lg text-indigo-700 font-extrabold border border-indigo-100">{qCountActive} / {qCountTotal} Butir</span>
+                                                    <div className="grid grid-cols-2 gap-2 relative z-10">
+                                                        <div
+                                                            onClick={(ev) => {
+                                                                ev.stopPropagation();
+                                                                setSelectedSubjectForQuestions(s);
+                                                                setQuestionSemesterFilter('Ganjil');
+                                                            }}
+                                                            className={`rounded-xl p-2.5 text-xs font-bold shadow-sm transition-all ${activeSemester === 'Ganjil' ? 'bg-white text-indigo-900 ring-2 ring-amber-300' : 'bg-white/90 text-slate-700 hover:bg-white'}`}
+                                                        >
+                                                            <div className="flex items-center justify-between text-[10px]">
+                                                                <span>Sem. 1 (Ganjil)</span>
+                                                                {activeSemester === 'Ganjil' && <span className="text-[8px] px-1.5 py-0.5 rounded bg-indigo-600 text-white uppercase font-black">Aktif</span>}
+                                                            </div>
+                                                            <p className="font-black text-sm mt-0.5">{qCountSem1} Butir</p>
+                                                        </div>
+                                                        <div
+                                                            onClick={(ev) => {
+                                                                ev.stopPropagation();
+                                                                setSelectedSubjectForQuestions(s);
+                                                                setQuestionSemesterFilter('Genap');
+                                                            }}
+                                                            className={`rounded-xl p-2.5 text-xs font-bold shadow-sm transition-all ${activeSemester === 'Genap' ? 'bg-white text-emerald-900 ring-2 ring-amber-300' : 'bg-white/90 text-slate-700 hover:bg-white'}`}
+                                                        >
+                                                            <div className="flex items-center justify-between text-[10px]">
+                                                                <span>Sem. 2 (Genap)</span>
+                                                                {activeSemester === 'Genap' && <span className="text-[8px] px-1.5 py-0.5 rounded bg-emerald-600 text-white uppercase font-black">Aktif</span>}
+                                                            </div>
+                                                            <p className="font-black text-sm mt-0.5">{qCountSem2} Butir</p>
+                                                        </div>
                                                     </div>
                                                 </div>
                                             );
@@ -6511,14 +6761,15 @@ Aturan Penting:
                                         </button>
                                         <h3 className="font-extrabold text-xl sm:text-2xl text-slate-900">{selectedSubjectForQuestions.name}</h3>
                                         <p className="text-slate-500 font-medium text-xs sm:text-sm mt-0.5">
-                                            Area Kerja Kelas <strong>{selectedSubjectForQuestions.class}</strong> • Pelaksanaan: <span className="font-bold text-indigo-600">Semester {activeSemester} ({activeAcademicYear})</span>
+                                            Area Kerja Kelas <strong>{selectedSubjectForQuestions.class}</strong> • Bank Soal Terpilih: <span className="font-bold text-indigo-600">{formatSemesterLabel(questionSemesterFilter)} ({activeAcademicYear})</span>
                                         </p>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                                         <button
                                             onClick={() => {
-                                                const filteredQs = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && (questionSemesterFilter === 'all' || (q.semester || activeSemester).toLowerCase() === (questionSemesterFilter === 'active' ? activeSemester : questionSemesterFilter).toLowerCase()));
-                                                setPrintData({ type: 'kisi-kisi', class: selectedSubjectForQuestions.class, subjectName: selectedSubjectForQuestions.name, teacherName: currentUser.name, questions: filteredQs });
+                                                const curSem = normalizeSemesterValue(questionSemesterFilter, activeSemester);
+                                                const filteredQs = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === curSem);
+                                                setPrintData({ type: 'kisi-kisi', class: selectedSubjectForQuestions.class, subjectName: `${selectedSubjectForQuestions.name} (${formatSemesterLabel(curSem)})`, teacherName: currentUser.name, questions: filteredQs });
                                             }}
                                             className="flex-1 sm:flex-none bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                                         >
@@ -6526,19 +6777,21 @@ Aturan Penting:
                                         </button>
                                         <button
                                             onClick={() => {
-                                                const filteredQs = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && (questionSemesterFilter === 'all' || (q.semester || activeSemester).toLowerCase() === (questionSemesterFilter === 'active' ? activeSemester : questionSemesterFilter).toLowerCase()));
-                                                setPrintData({ type: 'kartu-soal', class: selectedSubjectForQuestions.class, subjectName: selectedSubjectForQuestions.name, teacherName: currentUser.name, stimuli: getMyStimuli(), questions: filteredQs });
+                                                const curSem = normalizeSemesterValue(questionSemesterFilter, activeSemester);
+                                                const filteredQs = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === curSem);
+                                                setPrintData({ type: 'kartu-soal', class: selectedSubjectForQuestions.class, subjectName: `${selectedSubjectForQuestions.name} (${formatSemesterLabel(curSem)})`, teacherName: currentUser.name, stimuli: getMyStimuli(), questions: filteredQs });
                                             }}
                                             className="flex-1 sm:flex-none bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                                         >
                                             <FileText size={15} /> Kartu Soal
                                         </button>
-                                        {getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id).length > 0 && (
+                                        {getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === normalizeSemesterValue(questionSemesterFilter, activeSemester)).length > 0 && (
                                             <button
-                                                onClick={() => initiateDelete('clear_subject', selectedSubjectForQuestions.id)}
+                                                onClick={() => initiateDelete('clear_subject_semester', { subjectId: selectedSubjectForQuestions.id, semester: normalizeSemesterValue(questionSemesterFilter, activeSemester) })}
                                                 className="bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 px-3 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                                                title={`Kosongkan khusus Bank Soal ${formatSemesterLabel(questionSemesterFilter)}`}
                                             >
-                                                <Trash2 size={15} /> Kosongkan
+                                                <Trash2 size={15} /> Kosongkan Sem. Ini
                                             </button>
                                         )}
                                         <button
@@ -6554,7 +6807,7 @@ Aturan Penting:
                                             <Plus size={15} /> Tambah Stimulus
                                         </button>
                                         <button
-                                            onClick={() => openModal('question', { subjectId: selectedSubjectForQuestions.id })}
+                                            onClick={() => openModal('question', { subjectId: selectedSubjectForQuestions.id, semester: normalizeSemesterValue(questionSemesterFilter, activeSemester) })}
                                             className="w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95"
                                         >
                                             <Plus size={15} /> Soal Manual
@@ -6570,9 +6823,9 @@ Aturan Penting:
                                         className={`pb-3 font-extrabold text-xs sm:text-sm flex items-center gap-2 border-b-2 transition-all cursor-pointer ${bankSubjectTab === 'questions' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
                                     >
                                         <FileText size={17} />
-                                        <span>Daftar Soal</span>
+                                        <span>Daftar Soal ({formatSemesterLabel(questionSemesterFilter)})</span>
                                         <span className="bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full text-xs font-bold">
-                                            {getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id).length}
+                                            {getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === normalizeSemesterValue(questionSemesterFilter, activeSemester)).length}
                                         </span>
                                     </button>
                                     <button
@@ -6590,72 +6843,55 @@ Aturan Penting:
 
                                 {bankSubjectTab === 'questions' && (
                                     <>
-                                        {/* Filter Semester Soal Bar */}
-                                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-slate-50 p-3 rounded-2xl border border-slate-200/90">
+                                        {/* Pemilih Bank Soal Semester 1 (Ganjil) vs Semester 2 (Genap) — Terpisah Tegas */}
+                                        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200/90">
                                             <div className="flex flex-wrap items-center gap-2">
-                                                <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5"><Filter size={14} className="text-indigo-600" /> Filter:</span>
-                                                <div className="flex bg-white rounded-xl p-1 border border-slate-200 shadow-2xs">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setQuestionSemesterFilter('active')}
-                                                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${questionSemesterFilter === 'active' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600 hover:text-indigo-600'}`}
-                                                    >
-                                                        Sem. Aktif ({activeSemester})
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setQuestionSemesterFilter('Ganjil')}
-                                                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${questionSemesterFilter === 'Ganjil' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600 hover:text-indigo-600'}`}
-                                                    >
-                                                        Ganjil
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setQuestionSemesterFilter('Genap')}
-                                                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${questionSemesterFilter === 'Genap' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600 hover:text-indigo-600'}`}
-                                                    >
-                                                        Genap
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setQuestionSemesterFilter('all')}
-                                                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${questionSemesterFilter === 'all' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600 hover:text-indigo-600'}`}
-                                                    >
-                                                        Semua
-                                                    </button>
+                                                <span className="text-xs font-extrabold text-slate-700 flex items-center gap-1.5">
+                                                    <Calendar size={14} className="text-indigo-600" /> Pilih Semester Bank Soal:
+                                                </span>
+                                                <div className="flex bg-white rounded-xl p-1 border border-slate-200 shadow-2xs gap-1">
+                                                    {['Ganjil', 'Genap'].map((semKey) => {
+                                                        const isSelected = normalizeSemesterValue(questionSemesterFilter, activeSemester) === semKey;
+                                                        const isSysActive = activeSemester === semKey;
+                                                        const semCount = getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === semKey).length;
+                                                        return (
+                                                            <button
+                                                                key={semKey}
+                                                                type="button"
+                                                                onClick={() => setQuestionSemesterFilter(semKey)}
+                                                                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1.5 ${
+                                                                    isSelected ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600 hover:text-indigo-600'
+                                                                }`}
+                                                            >
+                                                                <span>{semKey === 'Ganjil' ? 'Semester 1 (Ganjil)' : 'Semester 2 (Genap)'}</span>
+                                                                <span className={`px-1.5 py-0.5 rounded text-[10px] ${isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                                                                    {semCount}
+                                                                </span>
+                                                                {isSysActive && (
+                                                                    <span className={`text-[9px] uppercase px-1.5 py-0.5 rounded font-black ${isSelected ? 'bg-amber-300 text-slate-900' : 'bg-emerald-100 text-emerald-700'}`}>
+                                                                        Aktif
+                                                                    </span>
+                                                                )}
+                                                            </button>
+                                                        );
+                                                    })}
                                                 </div>
                                             </div>
-                                            <div className="text-xs font-semibold text-slate-500">
-                                                Menampilkan: <span className="font-extrabold text-indigo-700">{
-                                                    getMyQuestions().filter(q => {
-                                                        if (q.subjectId !== selectedSubjectForQuestions.id) return false;
-                                                        if (questionSemesterFilter === 'all') return true;
-                                                        const targetFilter = questionSemesterFilter === 'active' ? activeSemester : questionSemesterFilter;
-                                                        return (q.semester || activeSemester).toLowerCase() === targetFilter.toLowerCase();
-                                                    }).length
-                                                }</span> butir soal
+                                            <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1.5">
+                                                <Lock size={12} className="text-indigo-500 shrink-0" />
+                                                <span>Sistem hanya mengambil soal dari semester yang dipilih saat ujian berlangsung.</span>
                                             </div>
                                         </div>
 
-                                        {getMyQuestions().filter(q => {
-                                            if (q.subjectId !== selectedSubjectForQuestions.id) return false;
-                                            if (questionSemesterFilter === 'all') return true;
-                                            const targetFilter = questionSemesterFilter === 'active' ? activeSemester : questionSemesterFilter;
-                                            return (q.semester || activeSemester).toLowerCase() === targetFilter.toLowerCase();
-                                        }).length === 0 ? (
+                                        {getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === normalizeSemesterValue(questionSemesterFilter, activeSemester)).length === 0 ? (
                                             <div className="text-center py-16 bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200">
                                                 <FileText size={48} className="mx-auto text-slate-300 mb-3" />
-                                                <p className="text-lg font-bold text-slate-600">Belum Ada Soal</p>
-                                                <p className="text-xs font-medium text-slate-400 mt-1">Tidak ada soal yang cocok dengan filter semester ini. Mulai tambahkan soal atau ubah filter.</p>
+                                                <p className="text-lg font-bold text-slate-600">Belum Ada Soal pada {formatSemesterLabel(questionSemesterFilter)}</p>
+                                                <p className="text-xs font-medium text-slate-400 mt-1">Bank Soal semester ganjil dan genap dipisahkan secara mandiri. Klik "+ Soal Manual", "Import Berkas", atau "AI Studio" untuk mengisi semester ini.</p>
                                             </div>
                                         ) : (
                                             <div className="grid grid-cols-1 gap-4 sm:gap-5">
-                                                {getMyQuestions().filter(q => {
-                                                    if (q.subjectId !== selectedSubjectForQuestions.id) return false;
-                                                    if (questionSemesterFilter === 'all') return true;
-                                                    const targetFilter = questionSemesterFilter === 'active' ? activeSemester : questionSemesterFilter;
-                                                    return (q.semester || activeSemester).toLowerCase() === targetFilter.toLowerCase();
-                                                }).map((q, i) => (
+                                                {getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === normalizeSemesterValue(questionSemesterFilter, activeSemester)).map((q, i) => (
                                                     <div key={q.id} className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-all relative flex flex-col md:flex-row gap-4 sm:gap-5">
                                                         
                                                         {/* Metadata Strip */}
@@ -6664,20 +6900,20 @@ Aturan Penting:
                                                                 {i + 1}
                                                             </div>
                                                             <div>
-                                                                <span className="font-bold text-slate-700 uppercase bg-slate-100 px-2 py-0.5 rounded text-[10px] border border-slate-200">
-                                                                    {q.type}
+                                                                <span className="font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded text-[10px] border border-slate-200">
+                                                                    {getQuestionTypeLabel(q.type)}
                                                                 </span>
                                                             </div>
                                                             <div className="flex flex-wrap gap-1">
-                                                                <span className="bg-purple-100 text-purple-700 px-2 py-0.5 rounded text-[10px] font-bold">Sem. {q.semester || activeSemester}</span>
+                                                                <span className="bg-purple-100 text-purple-700 px-2 py-0.5 rounded text-[10px] font-bold">{formatSemesterLabel(q.semester || 'Ganjil')}</span>
                                                                 <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-[10px] font-bold">TP {q.academicYear || activeAcademicYear}</span>
                                                             </div>
                                                             <div className="flex items-center gap-2">
                                                                 <span className={`font-bold text-[10px] px-2 py-0.5 rounded uppercase ${q.difficulty === 'HOTS' ? 'bg-rose-100 text-rose-700' : q.difficulty === 'MOTS' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
                                                                     {q.difficulty || 'MOTS'}
                                                                 </span>
-                                                                <span className="text-xs font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
-                                                                    {q.weight || 10} Poin
+                                                                <span className="text-xs font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
+                                                                    {(q.weight && Number(q.weight) !== 10) ? q.weight : getDefaultWeightForType(q.type)} Poin
                                                                 </span>
                                                             </div>
                                                         </div>
@@ -7011,6 +7247,7 @@ Aturan Penting:
                                             downloadCollectiveAnalysisPdf({
                                                 resultsList: filteredResultsList,
                                                 getQuestionsForSubjectName: getQuestionsForSubjectAndClass,
+                                                getQuestionsForResultItem,
                                                 schoolData: currentActiveSchool,
                                                 studentsList: getMyStudents(),
                                                 filterClassLabel: analysisFilterClass || 'Seluruh Kelas',
@@ -7028,12 +7265,13 @@ Aturan Penting:
                                             downloadCollectiveAnalysisExcel({
                                                 resultsList: filteredResultsList,
                                                 getQuestionsForSubjectName: getQuestionsForSubjectAndClass,
+                                                getQuestionsForResultItem,
                                                 schoolData: currentActiveSchool,
                                                 studentsList: getMyStudents(),
                                                 filterClassLabel: analysisFilterClass || 'Seluruh_Kelas',
                                                 filterSubjectLabel: analysisFilterSubject || 'Seluruh_Mapel',
                                                 loadSheetJS
-                                            }).then(() => showToast('Excel Analisis Kolektif (Rekap + Rincian Soal) berhasil diunduh!', 'success'))
+                                            }).then(() => showToast('Excel Analisis Kolektif (Rekap + Analisis Butir + Rincian) berhasil diunduh!', 'success'))
                                         }
                                         className="flex-1 sm:flex-none justify-center bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2.5 rounded-xl flex gap-1.5 items-center font-bold text-xs shadow-sm transition-colors cursor-pointer"
                                     >
@@ -7042,113 +7280,34 @@ Aturan Penting:
                                 </div>
                             </div>
 
-                            <div className="overflow-x-auto rounded-2xl border border-slate-200 shadow-sm bg-white">
-                                <table className="w-full text-left">
-                                    <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase font-bold tracking-wider border-b border-slate-200">
-                                        <tr>
-                                            <th className="p-4 w-12 text-center">Rank</th>
-                                            <th className="p-4">Nama Murid</th>
-                                            <th className="p-4">Kelas</th>
-                                            <th className="p-4">Mata Pelajaran</th>
-                                            <th className="p-4 text-center">Benar / Salah</th>
-                                            <th className="p-4 text-center">Skor Akhir</th>
-                                            <th className="p-4 text-center">Status</th>
-                                            <th className="p-4 text-center">Analisis & Unduh</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                        {filteredResultsList.length > 0 ? [...filteredResultsList].sort((a, b) => b.score - a.score).map((res, i) => {
-                                            const subjQs = getQuestionsForResultItem(res);
-                                            const summary = analyzeStudentResult(res, subjQs);
-                                            const stObj = getMyStudents().find(st => st.id === res.studentId || st.name === res.studentName);
-                                            const studentNisn = res.nisn || res.nis || stObj?.nisn || stObj?.nis || '-';
-                                            return (
-                                                <tr key={res.id} className="hover:bg-slate-50 transition-colors">
-                                                    <td className="p-4 text-center font-bold text-slate-400 text-sm">#{i + 1}</td>
-                                                    <td className="p-4 font-semibold text-slate-800 text-sm">
-                                                        <div>{res.studentName} {res.verified && <CheckCircle size={12} className="inline ml-1 text-emerald-500" title="Sudah Diverifikasi" />}</div>
-                                                        <span className="text-[10px] font-mono text-slate-400">NISN: {studentNisn}</span>
-                                                    </td>
-                                                    <td className="p-4 font-medium text-slate-500 text-xs">{res.class}</td>
-                                                    <td className="p-4 font-medium text-slate-500 text-xs">{res.subject}</td>
-                                                    <td className="p-4 text-center">
-                                                        <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
-                                                            <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200" title="Jumlah Soal Benar Penuh">
-                                                                ✓ {summary.correctCount} Benar
-                                                            </span>
-                                                            {summary.partialCount > 0 && (
-                                                                <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-amber-50 text-amber-700 border border-amber-200" title="Jumlah Soal Benar Sebagian (Poin Proporsional)">
-                                                                    ◐ {summary.partialCount} Sebagian
-                                                                </span>
-                                                            )}
-                                                            <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200" title="Jumlah Soal Salah / Tidak Dijawab">
-                                                                ✕ {summary.wrongCount} Salah
-                                                            </span>
-                                                        </div>
-                                                    </td>
-                                                    <td className="p-4 text-center">
-                                                        <span className={`font-black text-lg ${summary.finalScore >= 75 ? 'text-emerald-600' : 'text-rose-600'}`}>{summary.finalScore.toFixed(0)}</span>
-                                                        <span className="block text-[10px] text-slate-400 font-semibold">{summary.earnedTotal}/{summary.totalWeight} Poin</span>
-                                                    </td>
-                                                    <td className="p-4 text-center"><span className={`px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wider uppercase ${summary.finalScore >= 75 ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' : 'bg-rose-50 text-rose-600 border border-rose-100'}`}>{summary.finalScore >= 75 ? 'LULUS' : 'REMEDIAL'}</span></td>
-                                                    <td className="p-4 text-center">
-                                                        <div className="flex flex-wrap justify-center gap-1.5">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => { setEditingItem(res); setModalType('verify'); setModalOpen(true); }}
-                                                                className="px-3 py-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition-colors flex items-center gap-1 cursor-pointer"
-                                                                title="Lihat Rincian Jawaban Tiap Soal & Verifikasi Nilai"
-                                                            >
-                                                                <CheckSquare size={13} /> Rincian Soal
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
-                                                                    downloadSingleStudentAnalysisPdf({
-                                                                        result: res,
-                                                                        subjectQuestions: subjQs,
-                                                                        schoolData: currentActiveSchool,
-                                                                        studentNisn
-                                                                    }).then(() => showToast(`Analisis PDF "${res.studentName}" berhasil diunduh!`, 'success'))
-                                                                }
-                                                                className="p-1.5 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition-colors cursor-pointer"
-                                                                title="Unduh Analisis Jawaban Siswa Ini (PDF)"
-                                                            >
-                                                                <Download size={14} />
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
-                                                                    downloadSingleStudentAnalysisExcel({
-                                                                        result: res,
-                                                                        subjectQuestions: subjQs,
-                                                                        schoolData: currentActiveSchool,
-                                                                        studentNisn,
-                                                                        loadSheetJS
-                                                                    }).then(() => showToast(`Analisis Excel "${res.studentName}" berhasil diunduh!`, 'success'))
-                                                                }
-                                                                className="p-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg border border-emerald-200 transition-colors cursor-pointer"
-                                                                title="Unduh Analisis Jawaban Siswa Ini (.xlsx)"
-                                                            >
-                                                                <FileSpreadsheet size={14} />
-                                                            </button>
-                                                            <button onClick={() => initiateDelete('result', res.id)} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer" title="Hapus Hasil"><Trash2 size={15} /></button>
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                            );
-                                        }) : (
-                                            <tr>
-                                                <td colSpan="8" className="p-12 text-center text-slate-400 bg-slate-50/50">
-                                                    <BarChart2 size={40} className="mx-auto mb-3 text-slate-300" />
-                                                    <p className="text-base font-bold">Belum Ada Data</p>
-                                                    <p className="font-medium mt-1 text-xs">Pastikan siswa telah menyelesaikan ujian atau periksa filter Anda.</p>
-                                                </td>
-                                            </tr>
-                                        )}
-                                    </tbody>
-                                </table>
-                            </div>
+                            <CollectiveAnalysisDashboard
+                                resultsList={filteredResultsList}
+                                studentsList={getMyStudents()}
+                                getQuestionsForResultItem={getQuestionsForResultItem}
+                                onInspectStudent={(res) => {
+                                    setEditingItem(res);
+                                    setModalType('verify');
+                                    setModalOpen(true);
+                                }}
+                                onDownloadSinglePdf={(res, subjQs, studentNisn) =>
+                                    downloadSingleStudentAnalysisPdf({
+                                        result: res,
+                                        subjectQuestions: subjQs,
+                                        schoolData: currentActiveSchool,
+                                        studentNisn
+                                    }).then(() => showToast(`Analisis PDF "${res.studentName}" berhasil diunduh!`, 'success'))
+                                }
+                                onDownloadSingleExcel={(res, subjQs, studentNisn) =>
+                                    downloadSingleStudentAnalysisExcel({
+                                        result: res,
+                                        subjectQuestions: subjQs,
+                                        schoolData: currentActiveSchool,
+                                        studentNisn,
+                                        loadSheetJS
+                                    }).then(() => showToast(`Analisis Excel "${res.studentName}" berhasil diunduh!`, 'success'))
+                                }
+                                onDeleteResult={(resId) => initiateDelete('result', resId)}
+                            />
                         </div>
                     )}
 
@@ -7161,10 +7320,155 @@ Aturan Penting:
                                 <p className="text-slate-500 mb-6 sm:mb-8 max-w-xl mx-auto font-medium text-xs sm:text-sm leading-relaxed">Aktifkan sesi ujian secara terpusat. Atur <strong>Durasi Waktu Mundur</strong> dan <strong>Blueprint Kognitif</strong> agar sistem mengacak soal secara proporsional.</p>
 
                                 <form onSubmit={generateNewToken} className="bg-slate-50 p-4 sm:p-6 rounded-2xl border border-slate-200 mx-auto text-left shadow-sm">
-                                    <div className="mb-6">
-                                        <label className="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wider">Pilih Mata Pelajaran</label>
-                                        <select className="w-full p-3.5 border border-slate-200 focus:border-rose-400 rounded-xl outline-none font-semibold text-slate-700 bg-white shadow-sm text-sm transition-all" value={examBlueprint.subjectId} onChange={(e) => setExamBlueprint({ ...examBlueprint, subjectId: e.target.value })} required><option value="">-- Sentuh untuk Memilih --</option>{getMySubjects().map(s => <option key={s.id} value={s.id}>{s.name} ({s.class}) - Oleh: {getMyTeachers().find(t => t.id === s.teacherId)?.name || 'Admin'}</option>)}</select>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                                        <div>
+                                            <label className="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wider">Pilih Mata Pelajaran</label>
+                                            <select
+                                                className="w-full p-3.5 border border-slate-200 focus:border-rose-400 rounded-xl outline-none font-semibold text-slate-700 bg-white shadow-sm text-sm transition-all"
+                                                value={examBlueprint.subjectId}
+                                                onChange={(e) => setExamBlueprint({ ...examBlueprint, subjectId: e.target.value })}
+                                                required
+                                            >
+                                                <option value="">-- Sentuh untuk Memilih --</option>
+                                                {getMySubjects().map(s => (
+                                                    <option key={s.id} value={s.id}>
+                                                        {s.name} ({s.class}) - Oleh: {getMyTeachers().find(t => t.id === s.teacherId)?.name || 'Admin'}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+
+                                        {/* PILIH SEMESTER PELAKSANAAN (HANYA MENGAMBIL BANK SOAL DARI SEMESTER INI) */}
+                                        <div>
+                                            <label className="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wider">Semester Bank Soal yang Diambil</label>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                {['Ganjil', 'Genap'].map((semKey) => {
+                                                    const curSem = normalizeSemesterValue(examBlueprint.semester || activeSemester, 'Ganjil');
+                                                    const isSelected = curSem === semKey;
+                                                    return (
+                                                        <button
+                                                            key={semKey}
+                                                            type="button"
+                                                            onClick={() => setExamBlueprint({ ...examBlueprint, semester: semKey })}
+                                                            className={`p-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer flex items-center justify-between ${
+                                                                isSelected
+                                                                    ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                                                    : 'bg-white text-slate-600 border-slate-200 hover:border-rose-300'
+                                                            }`}
+                                                        >
+                                                            <span>{semKey === 'Ganjil' ? 'Sem. 1 (Ganjil)' : 'Sem. 2 (Genap)'}</span>
+                                                            {activeSemester === semKey && (
+                                                                <span className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-black ${isSelected ? 'bg-white text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                                                                    Aktif
+                                                                </span>
+                                                            )}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
                                     </div>
+
+                                    {/* FILTER TIPE SOAL YANG DITAMPILKAN & BOBOT POIN BERBEDA PER TIPE SOAL */}
+                                    <div className="bg-white p-5 rounded-xl border border-slate-200 mb-6 shadow-sm space-y-4">
+                                        <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 pb-3">
+                                            <div>
+                                                <h4 className="font-bold text-slate-800 text-sm">Pilihan Tipe Soal Ujian & Bobot Poin per Tipe</h4>
+                                                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                                                    Centang tipe soal yang ingin ditampilkan saat ujian dan sesuaikan pembedaan poin tiap bentuk soal.
+                                                </p>
+                                            </div>
+                                            <div className="flex gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setExamBlueprint(prev => ({ ...prev, allowedTypes: [...ALL_QUESTION_TYPE_IDS] }))}
+                                                    className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[10px] cursor-pointer"
+                                                >
+                                                    Pilih Semua
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setExamBlueprint(prev => ({ ...prev, typeWeights: { ...DEFAULT_TYPE_WEIGHTS } }))}
+                                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[10px] cursor-pointer"
+                                                >
+                                                    Reset Standar Poin
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                            {QUESTION_TYPE_META.map((meta) => {
+                                                const curSem = normalizeSemesterValue(examBlueprint.semester || activeSemester, 'Ganjil');
+                                                const currentAllowed = Array.isArray(examBlueprint.allowedTypes) ? examBlueprint.allowedTypes : ALL_QUESTION_TYPE_IDS;
+                                                const isChecked = currentAllowed.includes(meta.id);
+                                                const curWeight = examBlueprint.typeWeights?.[meta.id] ?? meta.defaultWeight;
+                                                const availForType = examBlueprint.subjectId
+                                                    ? getMyQuestions().filter(q =>
+                                                        q.subjectId === parseInt(examBlueprint.subjectId) &&
+                                                        normalizeSemesterValue(q.semester, 'Ganjil') === curSem &&
+                                                        normalizeQuestionType(q.type) === meta.id
+                                                    ).length
+                                                    : null;
+
+                                                return (
+                                                    <div
+                                                        key={meta.id}
+                                                        className={`p-3 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${
+                                                            isChecked
+                                                                ? 'bg-indigo-50/40 border-indigo-300 shadow-2xs'
+                                                                : 'bg-slate-50/70 border-slate-200 opacity-70'
+                                                        }`}
+                                                    >
+                                                        <label className="flex items-start justify-between gap-2 cursor-pointer select-none">
+                                                            <div className="flex items-center gap-2">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={isChecked}
+                                                                    onChange={() => {
+                                                                        const nextTypes = isChecked
+                                                                            ? currentAllowed.filter(t => t !== meta.id)
+                                                                            : [...currentAllowed, meta.id];
+                                                                        setExamBlueprint({ ...examBlueprint, allowedTypes: nextTypes });
+                                                                    }}
+                                                                    className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                                                                />
+                                                                <span className="font-extrabold text-xs text-slate-800">{meta.label}</span>
+                                                            </div>
+                                                            {availForType !== null && (
+                                                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${availForType > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
+                                                                    {availForType} Soal
+                                                                </span>
+                                                            )}
+                                                        </label>
+
+                                                        <div className="flex items-center justify-between pt-2 border-t border-slate-200/70">
+                                                            <span className="text-[10px] font-bold text-slate-500 uppercase">Poin / Soal:</span>
+                                                            <div className="flex items-center gap-1">
+                                                                <input
+                                                                    type="number"
+                                                                    min="1"
+                                                                    max="100"
+                                                                    value={curWeight}
+                                                                    onChange={(e) =>
+                                                                        setExamBlueprint({
+                                                                            ...examBlueprint,
+                                                                            typeWeights: {
+                                                                                ...(examBlueprint.typeWeights || DEFAULT_TYPE_WEIGHTS),
+                                                                                [meta.id]: e.target.value
+                                                                            }
+                                                                        })
+                                                                    }
+                                                                    className="w-16 p-1.5 bg-white border border-slate-300 rounded-lg text-center font-black text-xs text-indigo-700 outline-none focus:border-indigo-500"
+                                                                />
+                                                                <span className="text-[10px] font-bold text-slate-500">Poin</span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
                                     <div className="bg-white p-5 rounded-xl border border-slate-200 mb-6 shadow-sm space-y-5">
                                         <div className="flex justify-between items-center border-b border-slate-100 pb-3">
                                             <h4 className="font-bold text-slate-800 text-sm">Pengaturan Waktu & Cetak Biru (Blueprint)</h4>
@@ -7218,13 +7522,21 @@ Aturan Penting:
                                             <div className="bg-slate-50 p-3 rounded-xl border border-slate-100"><label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">HOTS</label><div className="flex items-center gap-1"><input type="number" min="0" max="100" value={examBlueprint.hots} onChange={e => setExamBlueprint({ ...examBlueprint, hots: e.target.value })} className="w-full p-2 border border-transparent bg-white rounded-lg text-center font-bold text-base outline-none focus:border-rose-400" /><span className="font-bold text-slate-400 text-xs">%</span></div></div>
                                         </div>
                                     </div>
-                                    <div className="bg-rose-50 border border-rose-100 rounded-xl p-3.5 mb-6 text-xs flex items-center justify-between">
+                                    <div className="bg-rose-50 border border-rose-100 rounded-xl p-3.5 mb-6 text-xs flex flex-wrap items-center justify-between gap-2">
                                         <div className="flex items-center gap-2">
-                                            <Calendar size={16} className="text-rose-600" />
-                                            <span className="font-semibold text-rose-900">Semester Pelaksanaan:</span>
+                                            <Lock size={15} className="text-rose-600 shrink-0" />
+                                            <span className="font-semibold text-rose-900">
+                                                Sumber Soal Terkunci Khusus <strong>{formatSemesterLabel(examBlueprint.semester || activeSemester)}</strong>:
+                                            </span>
                                         </div>
                                         <span className="font-bold text-rose-700 bg-white px-3 py-1 rounded-lg border border-rose-200">
-                                            Semester {examBlueprint.semester || activeSemester} ({examBlueprint.academicYear || activeAcademicYear})
+                                            {examBlueprint.subjectId
+                                                ? `${getMyQuestions().filter(q =>
+                                                    q.subjectId === parseInt(examBlueprint.subjectId) &&
+                                                    normalizeSemesterValue(q.semester, 'Ganjil') === normalizeSemesterValue(examBlueprint.semester || activeSemester, 'Ganjil') &&
+                                                    (examBlueprint.allowedTypes || ALL_QUESTION_TYPE_IDS).includes(normalizeQuestionType(q.type))
+                                                ).length} Soal Siap Diujikan`
+                                                : `TP ${examBlueprint.academicYear || activeAcademicYear}`}
                                         </span>
                                     </div>
                                     <button type="submit" className="w-full bg-rose-600 text-white px-6 py-3.5 rounded-xl font-bold text-sm shadow-md hover:bg-rose-700 transition-all flex items-center justify-center gap-2"><Power size={18} /> LUNCURKAN UJIAN</button>
@@ -7850,11 +8162,11 @@ Aturan Penting:
                                         </label>
                                         <select
                                             name="semester"
-                                            defaultValue={currentSchool.semester || 'Ganjil'}
+                                            defaultValue={normalizeSemesterValue(currentSchool.semester, 'Ganjil')}
                                             className="w-full p-3.5 border border-slate-200 focus:border-indigo-400 rounded-xl bg-slate-50 font-bold text-indigo-700 outline-none text-sm"
                                         >
-                                            <option value="Ganjil">Semester Ganjil</option>
-                                            <option value="Genap">Semester Genap</option>
+                                            <option value="Ganjil">Semester 1 (Ganjil)</option>
+                                            <option value="Genap">Semester 2 (Genap)</option>
                                         </select>
                                         <p className="text-[10px] text-slate-500 font-medium mt-1">Soal ujian siswa akan otomatis difilter sesuai semester ini.</p>
                                     </div>
@@ -8259,8 +8571,8 @@ Aturan Penting:
             {/* EDITOR MODALS (CRUD) */}
             {modalOpen && (
                 <div className="fixed inset-0 bg-slate-900/60 z-[9999] flex items-center justify-center p-4 sm:p-8 backdrop-blur-md animate-fade-in">
-                    <div className="bg-white rounded-3xl w-full max-w-2xl p-6 md:p-8 flex flex-col max-h-[95vh] shadow-2xl border border-slate-100">
-                        <div className="flex justify-between items-center mb-6 border-b border-slate-100 pb-4"><h3 className="font-bold text-2xl text-slate-800">Editor Database</h3><button onClick={() => setModalOpen(false)} className="bg-slate-100 p-2 rounded-full hover:bg-rose-100 hover:text-rose-600 transition-colors"><X size={18} /></button></div>
+                    <div className={`bg-white rounded-3xl w-full ${modalType === 'verify' ? 'max-w-4xl' : 'max-w-2xl'} p-6 md:p-8 flex flex-col max-h-[95vh] shadow-2xl border border-slate-100`}>
+                        <div className="flex justify-between items-center mb-6 border-b border-slate-100 pb-4"><h3 className="font-bold text-xl sm:text-2xl text-slate-800">{modalType === 'verify' ? 'Analisis & Verifikasi Jawaban Siswa' : 'Editor Database'}</h3><button onClick={() => setModalOpen(false)} className="bg-slate-100 p-2 rounded-full hover:bg-rose-100 hover:text-rose-600 transition-colors cursor-pointer"><X size={18} /></button></div>
                         <div className="overflow-y-auto pr-2 custom-scrollbar no-scrollbar pb-6">
                             <form onSubmit={handleSave} className="space-y-5">
 
@@ -8951,27 +9263,36 @@ Aturan Penting:
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                             <div>
                                                 <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 ml-1 block">Semester Soal</label>
-                                                <select name="semester" defaultValue={editingItem?.semester || activeSemester} className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 font-semibold text-sm outline-none focus:border-indigo-400">
-                                                    <option value="Ganjil">Semester Ganjil</option>
-                                                    <option value="Genap">Semester Genap</option>
+                                                <select name="semester" defaultValue={normalizeSemesterValue(editingItem?.semester || questionSemesterFilter || activeSemester, 'Ganjil')} className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 font-semibold text-sm outline-none focus:border-indigo-400">
+                                                    <option value="Ganjil">Semester 1 (Ganjil)</option>
+                                                    <option value="Genap">Semester 2 (Genap)</option>
                                                 </select>
                                             </div>
                                             <div>
                                                 <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 ml-1 block">Tahun Pelajaran</label>
-                                                <input name="academicYear" defaultValue={editingItem?.academicYear || activeAcademicYear} placeholder="Contoh: 2025/2026" className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 font-semibold text-sm outline-none focus:border-indigo-400" />
+                                                <input name="academicYear" defaultValue={editingItem?.academicYear || activeAcademicYear} placeholder="Contoh: 2026/2027" className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 font-semibold text-sm outline-none focus:border-indigo-400" />
                                             </div>
                                         </div>
 
                                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                                             <div>
                                                 <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 ml-1 block">Tipe Soal</label>
-                                                <select name="type" value={questionFormType} onChange={e => setQuestionFormType(e.target.value)} className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 font-semibold text-sm outline-none focus:border-indigo-400">
-                                                    <option value="single">Pilihan Ganda</option>
-                                                    <option value="multiple">Pilihan Ganda Kompleks</option>
-                                                    <option value="boolean">Benar / Salah</option>
-                                                    <option value="matching">Menjodohkan</option>
-                                                    <option value="short">Isian Singkat</option>
-                                                    <option value="essay">Uraian / Esai</option>
+                                                <select
+                                                    name="type"
+                                                    value={questionFormType}
+                                                    onChange={e => {
+                                                        const nextType = e.target.value;
+                                                        setQuestionFormType(nextType);
+                                                        setQuestionWeightInput(getDefaultWeightForType(nextType));
+                                                    }}
+                                                    className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 font-semibold text-sm outline-none focus:border-indigo-400"
+                                                >
+                                                    <option value="single">Pilihan Ganda ({DEFAULT_TYPE_WEIGHTS.single} Poin)</option>
+                                                    <option value="multiple">PG Kompleks ({DEFAULT_TYPE_WEIGHTS.multiple} Poin)</option>
+                                                    <option value="boolean">Benar / Salah ({DEFAULT_TYPE_WEIGHTS.boolean} Poin)</option>
+                                                    <option value="matching">Menjodohkan ({DEFAULT_TYPE_WEIGHTS.matching} Poin)</option>
+                                                    <option value="short">Isian Singkat ({DEFAULT_TYPE_WEIGHTS.short} Poin)</option>
+                                                    <option value="essay">Uraian / Esai ({DEFAULT_TYPE_WEIGHTS.essay} Poin)</option>
                                                 </select>
                                             </div>
                                             <div>
@@ -8983,8 +9304,16 @@ Aturan Penting:
                                                 </select>
                                             </div>
                                             <div>
-                                                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 ml-1 block">Bobot Poin</label>
-                                                <input name="weight" type="number" defaultValue={editingItem?.weight || 10} className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 font-bold text-indigo-600 text-base outline-none focus:border-indigo-400 text-center" required />
+                                                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 ml-1 block">Bobot Poin Tipe Ini</label>
+                                                <input
+                                                    name="weight"
+                                                    type="number"
+                                                    min="1"
+                                                    value={questionWeightInput}
+                                                    onChange={e => setQuestionWeightInput(e.target.value)}
+                                                    className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 font-bold text-indigo-600 text-base outline-none focus:border-indigo-400 text-center"
+                                                    required
+                                                />
                                             </div>
                                         </div>
 
@@ -9534,146 +9863,32 @@ Aturan Penting:
                                 {/* VERIFY & DETAILED ITEM ANALYSIS FORM */}
                                 {modalType === 'verify' && editingItem && (() => {
                                     const verifyQuestions = getQuestionsForResultItem(editingItem);
-                                    const analysis = analyzeStudentResult(editingItem, verifyQuestions);
                                     const stObj = getMyStudents().find(st => st.id === editingItem.studentId || st.name === editingItem.studentName);
                                     const studentNisn = editingItem.nisn || editingItem.nis || stObj?.nisn || stObj?.nis || '-';
 
                                     return (
-                                        <div className="space-y-6">
-                                            {/* Header Biodata & Tombol Unduh Analisis Per Siswa */}
-                                            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-4">
-                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                                    <div>
-                                                        <p className="text-xs font-extrabold text-slate-800 uppercase">
-                                                            Peserta: <span className="text-indigo-600">{editingItem.studentName}</span>
-                                                            <span className="text-slate-400 font-mono ml-2">({studentNisn})</span>
-                                                        </p>
-                                                        <p className="text-[11px] font-bold text-slate-500 uppercase mt-0.5">
-                                                            Kelas: <span className="text-slate-800">{editingItem.class}</span> • Mapel: <span className="text-indigo-600">{editingItem.subject}</span>
-                                                        </p>
-                                                    </div>
-                                                    <div className="flex flex-wrap gap-2 shrink-0">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                downloadSingleStudentAnalysisPdf({
-                                                                    result: editingItem,
-                                                                    subjectQuestions: verifyQuestions,
-                                                                    schoolData: currentActiveSchool,
-                                                                    studentNisn
-                                                                }).then(() => showToast('PDF Analisis Jawaban Siswa berhasil diunduh!', 'success'))
-                                                            }
-                                                            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
-                                                        >
-                                                            <Download size={14} /> Unduh PDF
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                downloadSingleStudentAnalysisExcel({
-                                                                    result: editingItem,
-                                                                    subjectQuestions: verifyQuestions,
-                                                                    schoolData: currentActiveSchool,
-                                                                    studentNisn,
-                                                                    loadSheetJS
-                                                                }).then(() => showToast('Excel Analisis Jawaban Siswa berhasil diunduh!', 'success'))
-                                                            }
-                                                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
-                                                        >
-                                                            <FileSpreadsheet size={14} /> Unduh Excel
-                                                        </button>
-                                                    </div>
-                                                </div>
-
-                                                {/* Kartu Ringkasan Jumlah Benar / Salah / Nilai */}
-                                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-slate-200/80 text-center">
-                                                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                                                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Jumlah Soal</span>
-                                                        <span className="text-lg font-black text-slate-800">{analysis.totalQuestions}</span>
-                                                    </div>
-                                                    <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200">
-                                                        <span className="text-[10px] font-bold text-emerald-700 uppercase block">Jawaban Benar</span>
-                                                        <span className="text-lg font-black text-emerald-700">
-                                                            {analysis.correctCount}
-                                                            {analysis.partialCount > 0 && <span className="text-xs font-bold text-amber-700 ml-1">(+{analysis.partialCount} Sebagian)</span>}
-                                                        </span>
-                                                    </div>
-                                                    <div className="p-2.5 bg-rose-50 rounded-xl border border-rose-200">
-                                                        <span className="text-[10px] font-bold text-rose-700 uppercase block">Jawaban Salah</span>
-                                                        <span className="text-lg font-black text-rose-700">{analysis.wrongCount}</span>
-                                                    </div>
-                                                    <div className="p-2.5 bg-indigo-50 rounded-xl border border-indigo-200">
-                                                        <span className="text-[10px] font-bold text-indigo-700 uppercase block">Skor Akhir</span>
-                                                        <span className="text-lg font-black text-indigo-700">{analysis.finalScore.toFixed(1)}</span>
-                                                        <span className="block text-[9px] font-semibold text-indigo-500">{analysis.earnedTotal}/{analysis.totalWeight} Poin</span>
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            {/* Rincian Jawaban Per Nomor Soal */}
-                                            <div className="space-y-4">
-                                                {analysis.items.map((item) => {
-                                                    const badgeClass = item.status === 'correct'
-                                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
-                                                        : item.status === 'partial'
-                                                            ? 'bg-amber-100 text-amber-800 border-amber-200'
-                                                            : 'bg-rose-100 text-rose-800 border-rose-200';
-                                                    const badgeLabel = item.status === 'correct'
-                                                        ? '✓ BENAR'
-                                                        : item.status === 'partial'
-                                                            ? '◐ BENAR SEBAGIAN'
-                                                            : item.status === 'unanswered'
-                                                                ? '✕ TIDAK DIJAWAB'
-                                                                : '✕ SALAH';
-
-                                                    return (
-                                                        <div key={item.questionId} className="p-4 border border-slate-200 rounded-2xl space-y-3 bg-white shadow-2xs">
-                                                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                                                                <div className="flex items-center gap-2">
-                                                                    <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-black text-xs">
-                                                                        Soal #{item.number}
-                                                                    </span>
-                                                                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
-                                                                        {item.type}
-                                                                    </span>
-                                                                </div>
-                                                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${badgeClass}`}>
-                                                                    {badgeLabel} ({item.earned}/{item.weight} Poin)
-                                                                </span>
-                                                            </div>
-
-                                                            <p className="font-semibold text-slate-800 text-sm whitespace-pre-wrap">{item.displayPrompt}</p>
-
-                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                                                                <div className={`p-3 rounded-xl border ${item.status === 'correct' ? 'bg-emerald-50/60 border-emerald-200' : item.status === 'partial' ? 'bg-amber-50/60 border-amber-200' : 'bg-rose-50/60 border-rose-200'}`}>
-                                                                    <p className="font-extrabold uppercase tracking-wider text-[10px] text-slate-600 mb-1">Jawaban Siswa:</p>
-                                                                    <p className="text-slate-900 font-semibold whitespace-pre-wrap leading-relaxed">{item.studentAnswerDisplay}</p>
-                                                                </div>
-                                                                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
-                                                                    <p className="font-extrabold uppercase tracking-wider text-[10px] text-emerald-700 mb-1">Kunci Jawaban Benar:</p>
-                                                                    <p className="text-slate-800 font-medium whitespace-pre-wrap leading-relaxed">{item.correctKeyDisplay}</p>
-                                                                </div>
-                                                            </div>
-
-                                                            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                                                                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                                                    Poin Diperoleh (Maks: {item.weight})
-                                                                </label>
-                                                                <input
-                                                                    type="number"
-                                                                    step="0.01"
-                                                                    name={`score_${item.questionId}`}
-                                                                    defaultValue={item.earned}
-                                                                    max={item.weight}
-                                                                    min="0"
-                                                                    className="w-24 p-2 border border-slate-300 rounded-lg outline-none focus:border-indigo-500 font-bold text-center text-indigo-600 text-sm bg-white"
-                                                                />
-                                                            </div>
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
-                                        </div>
+                                        <StudentAnswerDetailView
+                                            resultItem={editingItem}
+                                            verifyQuestions={verifyQuestions}
+                                            studentNisn={studentNisn}
+                                            onDownloadPdf={() =>
+                                                downloadSingleStudentAnalysisPdf({
+                                                    result: editingItem,
+                                                    subjectQuestions: verifyQuestions,
+                                                    schoolData: currentActiveSchool,
+                                                    studentNisn
+                                                }).then(() => showToast('PDF Analisis Jawaban Siswa berhasil diunduh!', 'success'))
+                                            }
+                                            onDownloadExcel={() =>
+                                                downloadSingleStudentAnalysisExcel({
+                                                    result: editingItem,
+                                                    subjectQuestions: verifyQuestions,
+                                                    schoolData: currentActiveSchool,
+                                                    studentNisn,
+                                                    loadSheetJS
+                                                }).then(() => showToast('Excel Analisis Jawaban Siswa berhasil diunduh!', 'success'))
+                                            }
+                                        />
                                     );
                                 })()}
 

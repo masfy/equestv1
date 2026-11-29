@@ -1,6 +1,26 @@
-// Mesin Normalisasi, Pengacakan Aman (origIdx), Penilaian Proporsional, & Analisis Butir Soal CBT
+// Mesin Normalisasi, Pengacakan Aman (origIdx), Bobot Poin Tipe Soal, Penilaian Proporsional, & Analisis Kolektif CBT
 
 const round2 = (num) => Math.round((Number(num) || 0) * 100) / 100;
+
+export const DEFAULT_TYPE_WEIGHTS = {
+    single: 2,     // Pilihan Ganda
+    multiple: 4,   // Pilihan Ganda Kompleks
+    boolean: 3,    // Benar / Salah
+    matching: 4,   // Menjodohkan
+    short: 3,      // Isian Singkat
+    essay: 6       // Uraian / Esai
+};
+
+export const QUESTION_TYPE_META = [
+    { id: 'single', label: 'Pilihan Ganda', shortLabel: 'PG', defaultWeight: 2 },
+    { id: 'multiple', label: 'Pilihan Ganda Kompleks', shortLabel: 'PG Kompleks', defaultWeight: 4 },
+    { id: 'boolean', label: 'Benar / Salah', shortLabel: 'Benar/Salah', defaultWeight: 3 },
+    { id: 'matching', label: 'Menjodohkan', shortLabel: 'Menjodohkan', defaultWeight: 4 },
+    { id: 'short', label: 'Isian Singkat', shortLabel: 'Isian Singkat', defaultWeight: 3 },
+    { id: 'essay', label: 'Uraian / Esai', shortLabel: 'Uraian', defaultWeight: 6 }
+];
+
+export const ALL_QUESTION_TYPE_IDS = QUESTION_TYPE_META.map(m => m.id);
 
 export const normalizeQuestionType = (rawType) => {
     const t = String(rawType || 'single').toLowerCase().trim();
@@ -10,6 +30,38 @@ export const normalizeQuestionType = (rawType) => {
     if (t.includes('short') || t.includes('isian')) return 'short';
     if (t.includes('essay') || t.includes('uraian')) return 'essay';
     return 'single';
+};
+
+export const getQuestionTypeLabel = (rawType, short = false) => {
+    const qType = normalizeQuestionType(rawType);
+    const found = QUESTION_TYPE_META.find(m => m.id === qType);
+    if (!found) return qType.toUpperCase();
+    return short ? found.shortLabel : found.label;
+};
+
+export const getDefaultWeightForType = (rawType, customTypeWeights = null) => {
+    const qType = normalizeQuestionType(rawType);
+    if (customTypeWeights && customTypeWeights[qType] !== undefined && Number(customTypeWeights[qType]) > 0) {
+        return Number(customTypeWeights[qType]);
+    }
+    return DEFAULT_TYPE_WEIGHTS[qType] || 2;
+};
+
+export const normalizeSemesterValue = (rawSem, fallback = 'Ganjil') => {
+    const s = String(rawSem || '').toLowerCase().trim();
+    if (!s) return fallback;
+    if (s === '2' || s.includes('genap') || s.includes('semester 2') || s.includes('sem 2') || s === 'ii') {
+        return 'Genap';
+    }
+    if (s === '1' || s.includes('ganjil') || s.includes('gasal') || s.includes('semester 1') || s.includes('sem 1') || s === 'i') {
+        return 'Ganjil';
+    }
+    return fallback;
+};
+
+export const formatSemesterLabel = (rawSem) => {
+    const norm = normalizeSemesterValue(rawSem, 'Ganjil');
+    return norm === 'Genap' ? 'Semester 2 (Genap)' : 'Semester 1 (Ganjil)';
 };
 
 export const parseOptionIndexToken = (token, options = []) => {
@@ -98,7 +150,6 @@ export const extractBooleanStatements = (q) => {
         return { instructionText, statements };
     }
 
-    // Soal format lama (options kosong atau ["Benar", "Salah"]) -> jadikan teks soal sebagai Pernyataan #1 di dalam tabel
     const fallbackStmt = rawText || String(q?.indicator || 'Pernyataan soal').trim();
     const expected = parseBoolExpectedToken(rawCorr, 'B');
     return {
@@ -133,11 +184,14 @@ export const extractMatchingPairs = (q) => {
 
 /**
  * Mengacak urutan soal & urutan pilihan tampilan peserta TANPA mengubah origIdx asli,
- * sehingga jawaban siswa yang tersimpan 100% sinkron dengan kunci & analisis guru.
+ * sekaligus menetapkan bobot poin sesuai tipe soal yang dikonfigurasi pada sesi ujian.
  */
-export const prepareShuffledExamQuestions = (questionsList = []) => {
+export const prepareShuffledExamQuestions = (questionsList = [], overrideTypeWeights = null) => {
     const prepared = questionsList.map((q) => {
         const qType = normalizeQuestionType(q.type);
+        const resolvedWeight = (overrideTypeWeights && Number(overrideTypeWeights[qType]) > 0)
+            ? Number(overrideTypeWeights[qType])
+            : (Number(q.weight) > 0 ? Number(q.weight) : getDefaultWeightForType(qType));
 
         if (qType === 'single' || qType === 'multiple') {
             const displayOptions = (Array.isArray(q.options) ? q.options : [])
@@ -147,6 +201,7 @@ export const prepareShuffledExamQuestions = (questionsList = []) => {
             return {
                 ...q,
                 type: qType,
+                weight: resolvedWeight,
                 displayOptions
             };
         }
@@ -157,6 +212,7 @@ export const prepareShuffledExamQuestions = (questionsList = []) => {
             return {
                 ...q,
                 type: qType,
+                weight: resolvedWeight,
                 booleanInstruction: instructionText,
                 displayStatements
             };
@@ -169,24 +225,26 @@ export const prepareShuffledExamQuestions = (questionsList = []) => {
             return {
                 ...q,
                 type: qType,
+                weight: resolvedWeight,
                 displayLeftItems,
                 displayRightOptions
             };
         }
 
-        return { ...q, type: qType };
+        return { ...q, type: qType, weight: resolvedWeight };
     });
 
     return prepared.sort(() => Math.random() - 0.5);
 };
 
 /**
- * Mengevaluasi satu butir soal terhadap jawaban mentah siswa.
- * Dipakai bersama oleh saat siswa selesai ujian DAN pada menu Analisis Jawaban Guru.
+ * Mengevaluasi satu butir soal terhadap jawaban mentah siswa dengan bobot poin berbeda tiap tipe soal.
  */
-export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefined) => {
+export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefined, overrideTypeWeights = null) => {
     const qType = normalizeQuestionType(q?.type);
-    const weight = Number(q?.weight) || 10;
+    const weight = (overrideTypeWeights && Number(overrideTypeWeights[qType]) > 0)
+        ? Number(overrideTypeWeights[qType])
+        : (Number(q?.weight) > 0 ? Number(q.weight) : getDefaultWeightForType(qType));
     const opts = Array.isArray(q?.options) ? q.options : [];
 
     const isBlank =
@@ -251,12 +309,14 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
                     else fp++;
                     return {
                         label: `${String.fromCharCode(65 + idx)}. ${opts[idx] || ''}`.trim(),
+                        studentChoice: 'Dipilih Siswa',
+                        expectedChoice: isRight ? 'Termasuk Kunci' : 'Bukan Kunci',
                         isCorrect: isRight
                     };
                 });
 
                 studentAnswerDisplay = details
-                    .map(d => `${d.label} (${d.isCorrect ? '✓ Benar' : '✕ Salah'})`)
+                    .map(d => `${d.label} (${d.isCorrect ? 'Benar' : 'Salah'})`)
                     .join('\n');
 
                 if (tp === 0) {
@@ -266,7 +326,6 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
                     earned = weight;
                     status = 'correct';
                 } else {
-                    // Tetap memberikan poin apresiasi proporsional atas pilihan benar yang dipilih siswa
                     earned = round2((tp / (corrSet.size + fp)) * weight);
                     status = 'partial';
                 }
@@ -275,7 +334,7 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
     } else if (qType === 'boolean') {
         const { statements } = extractBooleanStatements(q);
         correctKeyDisplay = statements
-            .map((st, idx) => `${idx + 1}. ${st.text} → ${st.expected === 'S' ? 'SALAH' : 'BENAR'}`)
+            .map((st, idx) => `${idx + 1}. ${st.text} -> ${st.expected === 'S' ? 'SALAH' : 'BENAR'}`)
             .join('\n');
 
         if (!isBlank && statements.length > 0) {
@@ -317,7 +376,7 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
 
             if (answeredAny) {
                 studentAnswerDisplay = details
-                    .map(d => `${d.label} → ${d.studentChoice} (${d.isCorrect ? '✓' : '✕'})`)
+                    .map(d => `${d.label} -> ${d.studentChoice} (${d.isCorrect ? 'Benar' : 'Salah'})`)
                     .join('\n');
 
                 if (matched === 0) {
@@ -334,7 +393,7 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
         }
     } else if (qType === 'matching') {
         const pairs = extractMatchingPairs(q);
-        correctKeyDisplay = pairs.map((p, idx) => `${idx + 1}. ${p.left} ⟷ ${p.right}`).join('\n');
+        correctKeyDisplay = pairs.map((p, idx) => `${idx + 1}. ${p.left} <-> ${p.right}`).join('\n');
 
         if (!isBlank && pairs.length > 0) {
             let studentPairs = {};
@@ -360,7 +419,7 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
                 });
 
                 studentAnswerDisplay = details
-                    .map(d => `${d.label} ⟷ ${d.studentChoice} (${d.isCorrect ? '✓' : '✕'})`)
+                    .map(d => `${d.label} <-> ${d.studentChoice} (${d.isCorrect ? 'Benar' : 'Salah'})`)
                     .join('\n');
 
                 if (matched === 0) {
@@ -376,7 +435,6 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
             }
         }
     } else {
-        // short / essay
         correctKeyDisplay = String(q?.correct || '-').trim();
         if (!isBlank) {
             const studentClean = String(rawAns).trim();
@@ -399,7 +457,6 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
         }
     }
 
-    // Hormati skor verifikasi manual guru (khususnya pada soal Esai / koreksi manual)
     if (manualOverrideScore !== undefined && manualOverrideScore !== null && !isNaN(Number(manualOverrideScore))) {
         const manualNum = round2(Number(manualOverrideScore));
         earned = Math.min(Math.max(0, manualNum), weight);
@@ -413,6 +470,8 @@ export const evaluateQuestionAnswer = (q, rawAns, manualOverrideScore = undefine
     return {
         questionId: q?.id,
         type: qType,
+        typeLabel: getQuestionTypeLabel(qType),
+        typeShortLabel: getQuestionTypeLabel(qType, true),
         weight,
         earned: round2(earned),
         status,
@@ -454,7 +513,6 @@ export const analyzeStudentResult = (resultObj, subjectQuestions = []) => {
         const answeredKeys = Object.keys(resultObj.rawAnswersMap);
         const matchedFromMap = answeredKeys.map(k => qById.get(String(k))).filter(Boolean);
         if (matchedFromMap.length > 0) {
-            // Jika ada earnedScores untuk soal yang tidak dijawab, sertakan seluruh soal sesi tersebut
             const allSessionKeys = Array.from(new Set([
                 ...answeredKeys,
                 ...Object.keys(resultObj.earnedScores || {})
@@ -466,6 +524,8 @@ export const analyzeStudentResult = (resultObj, subjectQuestions = []) => {
     if (targetQuestions.length === 0) {
         targetQuestions = subjectQuestions || [];
     }
+
+    const sessionTypeWeights = resultObj.typeWeights || null;
 
     let correctCount = 0;
     let partialCount = 0;
@@ -480,7 +540,7 @@ export const analyzeStudentResult = (resultObj, subjectQuestions = []) => {
             ? (resultObj.earnedScores?.[q.id] ?? resultObj.earnedScores?.[String(q.id)])
             : undefined;
 
-        const evalRes = evaluateQuestionAnswer(q, rawAns, manualScore);
+        const evalRes = evaluateQuestionAnswer(q, rawAns, manualScore, sessionTypeWeights);
         totalWeight += evalRes.weight;
         earnedTotal += evalRes.earned;
 
@@ -517,5 +577,187 @@ export const analyzeStudentResult = (resultObj, subjectQuestions = []) => {
         totalWeight,
         finalScore: resultObj.verified ? round2(resultObj.score ?? computedScore) : computedScore,
         items
+    };
+};
+
+/**
+ * Membangun data Dashboard Analisis Kolektif (KPI, distribusi nilai, performa per tipe soal, & analisis butir soal).
+ */
+export const buildCollectiveAnalysisSummary = (resultsList = [], getQuestionsForResultFn) => {
+    if (!Array.isArray(resultsList) || resultsList.length === 0) {
+        return {
+            totalParticipants: 0,
+            avgScore: 0,
+            highestScore: 0,
+            lowestScore: 0,
+            passCount: 0,
+            remedialCount: 0,
+            passRate: 0,
+            overallCorrect: 0,
+            overallPartial: 0,
+            overallWrong: 0,
+            overallAccuracyPct: 0,
+            scoreBands: { sangatBaik: 0, baik: 0, cukup: 0, perluBimbingan: 0 },
+            typeBreakdown: [],
+            itemStats: [],
+            studentRecords: []
+        };
+    }
+
+    const typeMap = new Map();
+    QUESTION_TYPE_META.forEach((meta) => {
+        typeMap.set(meta.id, {
+            type: meta.id,
+            label: meta.label,
+            shortLabel: meta.shortLabel,
+            attemptCount: 0,
+            correctCount: 0,
+            partialCount: 0,
+            wrongCount: 0,
+            earnedSum: 0,
+            weightSum: 0,
+            uniqueQuestionIds: new Set()
+        });
+    });
+
+    const itemMap = new Map();
+
+    let scoreSum = 0;
+    let highestScore = -Infinity;
+    let lowestScore = Infinity;
+    let passCount = 0;
+    let remedialCount = 0;
+    let overallCorrect = 0;
+    let overallPartial = 0;
+    let overallWrong = 0;
+    let totalEarnedAll = 0;
+    let totalWeightAll = 0;
+
+    const scoreBands = {
+        sangatBaik: 0,      // 86 - 100
+        baik: 0,            // 75 - 85.99
+        cukup: 0,           // 60 - 74.99
+        perluBimbingan: 0   // < 60
+    };
+
+    const studentRecords = resultsList.map((res) => {
+        const subjQs = typeof getQuestionsForResultFn === 'function' ? (getQuestionsForResultFn(res) || []) : [];
+        const analysis = analyzeStudentResult(res, subjQs);
+        const sVal = Number(analysis.finalScore) || 0;
+
+        scoreSum += sVal;
+        if (sVal > highestScore) highestScore = sVal;
+        if (sVal < lowestScore) lowestScore = sVal;
+
+        if (sVal >= 75) passCount++;
+        else remedialCount++;
+
+        if (sVal >= 86) scoreBands.sangatBaik++;
+        else if (sVal >= 75) scoreBands.baik++;
+        else if (sVal >= 60) scoreBands.cukup++;
+        else scoreBands.perluBimbingan++;
+
+        overallCorrect += analysis.correctCount;
+        overallPartial += analysis.partialCount;
+        overallWrong += analysis.wrongCount;
+        totalEarnedAll += analysis.earnedTotal;
+        totalWeightAll += analysis.totalWeight;
+
+        analysis.items.forEach((it) => {
+            const tEntry = typeMap.get(it.type);
+            if (tEntry) {
+                tEntry.attemptCount++;
+                tEntry.earnedSum += it.earned;
+                tEntry.weightSum += it.weight;
+                if (it.questionId !== undefined) tEntry.uniqueQuestionIds.add(String(it.questionId));
+                if (it.status === 'correct') tEntry.correctCount++;
+                else if (it.status === 'partial') tEntry.partialCount++;
+                else tEntry.wrongCount++;
+            }
+
+            const qKey = `${res.subject || 'Mapel'}::${String(it.questionId ?? it.number)}`;
+            if (!itemMap.has(qKey)) {
+                itemMap.set(qKey, {
+                    key: qKey,
+                    questionId: it.questionId,
+                    subject: res.subject || '-',
+                    type: it.type,
+                    typeLabel: it.typeShortLabel || getQuestionTypeLabel(it.type, true),
+                    difficulty: it.question?.difficulty || 'MOTS',
+                    semester: normalizeSemesterValue(it.question?.semester, res.semester || 'Ganjil'),
+                    indicator: it.question?.indicator || it.question?.tujuanPembelajaran || '-',
+                    promptText: it.displayPrompt || it.question?.text || '-',
+                    weight: it.weight,
+                    participantCount: 0,
+                    correctCount: 0,
+                    partialCount: 0,
+                    wrongCount: 0,
+                    earnedSum: 0,
+                    maxSum: 0
+                });
+            }
+            const qStat = itemMap.get(qKey);
+            qStat.participantCount++;
+            qStat.earnedSum += it.earned;
+            qStat.maxSum += it.weight;
+            if (it.status === 'correct') qStat.correctCount++;
+            else if (it.status === 'partial') qStat.partialCount++;
+            else qStat.wrongCount++;
+        });
+
+        return { result: res, analysis };
+    });
+
+    studentRecords.sort((a, b) => b.analysis.finalScore - a.analysis.finalScore);
+
+    const totalParticipants = studentRecords.length;
+    const avgScore = round2(scoreSum / totalParticipants);
+    const passRate = round2((passCount / totalParticipants) * 100);
+    const overallAccuracyPct = totalWeightAll > 0 ? round2((totalEarnedAll / totalWeightAll) * 100) : avgScore;
+
+    const typeBreakdown = Array.from(typeMap.values())
+        .filter(t => t.attemptCount > 0)
+        .map(t => ({
+            type: t.type,
+            label: t.label,
+            shortLabel: t.shortLabel,
+            questionCount: t.uniqueQuestionIds.size,
+            attemptCount: t.attemptCount,
+            correctCount: t.correctCount,
+            partialCount: t.partialCount,
+            wrongCount: t.wrongCount,
+            avgWeight: t.attemptCount > 0 ? round2(t.weightSum / t.attemptCount) : getDefaultWeightForType(t.type),
+            accuracyPct: t.weightSum > 0 ? round2((t.earnedSum / t.weightSum) * 100) : 0
+        }));
+
+    const itemStats = Array.from(itemMap.values()).map((st, idx) => {
+        const masteryPct = st.maxSum > 0 ? round2((st.earnedSum / st.maxSum) * 100) : 0;
+        const difficultyCategory = masteryPct > 70 ? 'Mudah' : masteryPct >= 30 ? 'Sedang' : 'Sukar';
+        return {
+            ...st,
+            number: idx + 1,
+            earnedSum: round2(st.earnedSum),
+            maxSum: round2(st.maxSum),
+            masteryPct,
+            difficultyCategory
+        };
+    });
+
+    return {
+        totalParticipants,
+        avgScore,
+        highestScore: highestScore === -Infinity ? 0 : round2(highestScore),
+        lowestScore: lowestScore === Infinity ? 0 : round2(lowestScore),
+        passCount,
+        remedialCount,
+        passRate,
+        overallCorrect,
+        overallPartial,
+        overallWrong,
+        overallAccuracyPct,
+        scoreBands,
+        typeBreakdown,
+        itemStats,
+        studentRecords
     };
 };

@@ -1,3 +1,5 @@
+import { getDefaultWeightForType } from '../utils/examEngine.js';
+
 export const DEFAULT_AI_MODEL = 'gemini-2.5-flash';
 
 const modelCacheByKey = new Map();
@@ -169,7 +171,9 @@ export const normalizeExtractedQuestions = (parsedArray) => {
                 text: txt,
                 indicator: ind,
                 difficulty: dif,
-                weight: Number(m.weight || m.bobot) || 10,
+                weight: (Number(m.weight || m.bobot) > 0 && Number(m.weight || m.bobot) !== 10)
+                    ? Number(m.weight || m.bobot)
+                    : getDefaultWeightForType(t),
                 capaianPembelajaran: String(m.capaianPembelajaran || m.cp || '').trim(),
                 tujuanPembelajaran: String(m.tujuanPembelajaran || m.tp || '').trim(),
                 tkaCompetency: String(m.tkaCompetency || m.kompetensiTka || m.kompetensi || '').trim(),
