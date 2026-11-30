@@ -16,6 +16,7 @@ import {
     getDefaultWeightForType,
     normalizeSemesterValue,
     formatSemesterLabel,
+    formatExamCompletionDateTime,
     calculateBlueprintPointsSummary,
     computeAutoPointsTo100,
     selectExamQuestionsByBlueprint,
@@ -53,6 +54,18 @@ import {
     Shield, Building, ToggleLeft, ToggleRight, Copy, Smartphone, QrCode, Timer,
     Maximize2, Minimize2
 } from 'lucide-react';
+
+const MAX_CHEAT_VIOLATIONS = 3;
+const TOKEN_ROTATION_INTERVAL_MS = 11 * 60 * 1000; // 11 Menit
+
+const generateUniqueExamToken = (excludeToken = '') => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let next = '';
+    do {
+        next = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+    } while (next === excludeToken);
+    return next;
+};
 
 const STUDENT_FONT_LEVELS = [
     { id: 'sm', pct: 85, label: 'Kecil', qSize: '0.875rem', optSize: '0.8125rem', stimSize: '0.8125rem' },
@@ -1360,7 +1373,7 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                         <table className="w-full border-collapse text-xs sm:text-sm text-left mb-8 print-f4-report">
                             <thead>
                                 <tr>
-                                    <th colSpan="9" className="p-0 border-0 font-normal text-left pb-3 bg-white">
+                                    <th colSpan="10" className="p-0 border-0 font-normal text-left pb-3 bg-white">
                                         {renderKopSuratBlock(true)}
                                         <h3 className="text-center text-base sm:text-lg font-bold underline mb-4 uppercase">DAFTAR REKAPITULASI NILAI HASIL UJIAN</h3>
                                         <div className="grid grid-cols-2 gap-4 mb-2 text-xs sm:text-sm font-medium">
@@ -1378,15 +1391,16 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                                     </th>
                                 </tr>
                                 <tr className="bg-slate-100">
-                                    <th className="border border-black p-2 text-center w-10">Rank</th>
-                                    <th className="border border-black p-2 text-center w-28">NISN</th>
+                                    <th className="border border-black p-2 text-center w-9">Rank</th>
+                                    <th className="border border-black p-2 text-center w-24">NISN</th>
                                     <th className="border border-black p-2 text-left">Nama Peserta</th>
                                     <th className="border border-black p-2 text-center">Kelas</th>
                                     <th className="border border-black p-2 text-center">Mata Pelajaran</th>
-                                    <th className="border border-black p-2 text-center w-16">Benar</th>
-                                    <th className="border border-black p-2 text-center w-16">Salah</th>
-                                    <th className="border border-black p-2 text-center w-16">Nilai</th>
-                                    <th className="border border-black p-2 text-center w-24">Status</th>
+                                    <th className="border border-black p-2 text-center w-28">Tgl &amp; Waktu Selesai</th>
+                                    <th className="border border-black p-2 text-center w-14">Benar</th>
+                                    <th className="border border-black p-2 text-center w-14">Salah</th>
+                                    <th className="border border-black p-2 text-center w-14">Nilai</th>
+                                    <th className="border border-black p-2 text-center w-20">Status</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -1397,6 +1411,7 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                                         <td className="border border-black p-2 font-semibold">{r.studentName}</td>
                                         <td className="border border-black p-2 text-center">{r.class}</td>
                                         <td className="border border-black p-2 text-center">{r.subject}</td>
+                                        <td className="border border-black p-2 text-center text-[11px]">{formatExamCompletionDateTime(r).fullLabel}</td>
                                         <td className="border border-black p-2 text-center font-bold">{r._correctCount ?? '-'}</td>
                                         <td className="border border-black p-2 text-center font-bold">{r._wrongCount ?? '-'}</td>
                                         <td className="border border-black p-2 text-center font-bold">{Number(r.score || 0).toFixed(0)}</td>
@@ -1569,6 +1584,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [examSecurityWarning, setExamSecurityWarning] = useState(null);
     const [mobileQuestionNavOpen, setMobileQuestionNavOpen] = useState(false);
     const [confirmSubmitExamOpen, setConfirmSubmitExamOpen] = useState(false);
+    const [tokenClockTick, setTokenClockTick] = useState(() => Date.now());
 
     const updateStudentFontIdx = (nextIdx) => {
         const clamped = Math.min(STUDENT_FONT_LEVELS.length - 1, Math.max(0, nextIdx));
@@ -2064,23 +2080,82 @@ export default function App({ defaultLogin = 'student', onBack }) {
         } catch (_) { }
 
         let lastLeaveFlagAt = 0;
+        let localStrikeCount = Math.max(examViolationCount, Number(liveStatus?.[currentUser.id]?.cheatCount) || 0);
+
         const flagExamLeave = (reasonText, countViolation = true) => {
             const now = Date.now();
             if (now - lastLeaveFlagAt < 1200) return;
             lastLeaveFlagAt = now;
 
             if (countViolation) {
-                setExamViolationCount(prev => {
-                    const nextCount = prev + 1;
-                    setExamSecurityWarning({
-                        title: 'Peringatan Keamanan Ujian!',
-                        reason: reasonText,
-                        count: nextCount
+                localStrikeCount += 1;
+                const nextCount = localStrikeCount;
+                setExamViolationCount(nextCount);
+
+                if (nextCount >= MAX_CHEAT_VIOLATIONS) {
+                    // Simpan progres sementara agar jika di-reset pengawas, jawaban yang sudah diisi tidak hilang
+                    try {
+                        if (currentExamSubject?.id) {
+                            localStorage.setItem(
+                                `equest_saved_exam_${currentUser.id}_${currentExamSubject.id}`,
+                                JSON.stringify({
+                                    examAnswers,
+                                    examTimeLeft,
+                                    currentQIndex,
+                                    shuffledExamQuestions,
+                                    savedAt: now
+                                })
+                            );
+                        }
+                    } catch (_) { }
+
+                    setLiveStatus(prev => {
+                        const newStatus = {
+                            ...prev,
+                            [currentUser.id]: {
+                                status: 'Terkunci (3x Curang)',
+                                cheat: true,
+                                cheatCount: nextCount,
+                                locked: true,
+                                lockedSubjectId: currentExamSubject?.id || null,
+                                lockedSubjectName: currentExamSubject?.name || '',
+                                subjectId: currentExamSubject?.id || null,
+                                sessionId: currentExamSubject?.sessionId || null,
+                                time: now
+                            }
+                        };
+                        updateGlobalState({ liveStatus: newStatus });
+                        return newStatus;
                     });
-                    return nextCount;
+
+                    setExamSecurityWarning(null);
+                    setIsExamObscured(false);
+                    setConfirmSubmitExamOpen(false);
+                    setMobileQuestionNavOpen(false);
+                    releaseExamWakeLock();
+                    exitExamFullscreen();
+                    setStudentStep('locked');
+                    return;
+                }
+
+                setExamSecurityWarning({
+                    title: `Peringatan Keamanan Ujian (${nextCount}/${MAX_CHEAT_VIOLATIONS})!`,
+                    reason: `${reasonText} Jika terdeteksi melanggar hingga ${MAX_CHEAT_VIOLATIONS} kali, akun Anda akan otomatis dikeluarkan & dikunci dari ujian!`,
+                    count: nextCount
                 });
                 setLiveStatus(prev => {
-                    const newStatus = { ...prev, [currentUser.id]: { status: 'Mencontek', cheat: true, time: now } };
+                    const newStatus = {
+                        ...prev,
+                        [currentUser.id]: {
+                            status: 'Mencontek',
+                            cheat: true,
+                            cheatCount: nextCount,
+                            locked: false,
+                            subjectId: currentExamSubject?.id || null,
+                            sessionId: currentExamSubject?.sessionId || null,
+                            time: now
+                        }
+                    };
                     updateGlobalState({ liveStatus: newStatus });
                     return newStatus;
                 });
@@ -2088,7 +2163,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 setExamSecurityWarning(prev => ({
                     title: 'Akses Dibatasi Selama Ujian',
                     reason: reasonText,
-                    count: prev?.count || examViolationCount
+                    count: prev?.count || localStrikeCount
                 }));
             }
         };
@@ -2106,16 +2181,35 @@ export default function App({ defaultLogin = 'student', onBack }) {
             return e.returnValue;
         };
 
+        let isCurrentlyAway = false;
+
         const handleVisibilityChange = () => {
             if (document.visibilityState === 'hidden') {
                 setIsExamObscured(true);
-                flagExamLeave('Anda terdeteksi menutup layar ujian, membuka panel notifikasi, atau berpindah ke aplikasi lain. Aktivitas ini tercatat otomatis pada layar Pengawas!', true);
+                if (!isCurrentlyAway) {
+                    isCurrentlyAway = true;
+                    flagExamLeave('Anda terdeteksi menutup layar ujian, membuka panel notifikasi, atau berpindah ke aplikasi lain. Aktivitas ini tercatat otomatis pada layar Pengawas!', true);
+                }
             } else {
+                isCurrentlyAway = false;
                 setIsExamObscured(false);
                 requestExamWakeLock();
                 setLiveStatus(prev => {
-                    const currentCheat = prev[currentUser.id]?.cheat || false;
-                    const newStatus = { ...prev, [currentUser.id]: { status: 'Mengerjakan', cheat: currentCheat, time: Date.now() } };
+                    const prevItem = prev[currentUser.id] || {};
+                    if (prevItem.locked) return prev;
+                    const newStatus = {
+                        ...prev,
+                        [currentUser.id]: {
+                            ...prevItem,
+                            status: 'Mengerjakan',
+                            cheat: Boolean(prevItem.cheat),
+                            cheatCount: Number(prevItem.cheatCount) || 0,
+                            locked: false,
+                            subjectId: currentExamSubject?.id || prevItem.subjectId || null,
+                            sessionId: currentExamSubject?.sessionId || prevItem.sessionId || null,
+                            time: Date.now()
+                        }
+                    };
                     updateGlobalState({ liveStatus: newStatus });
                     return newStatus;
                 });
@@ -2124,15 +2218,32 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
         const handleWindowBlur = () => {
             setIsExamObscured(true);
-            flagExamLeave('Layar ujian kehilangan fokus (membuka jendela/aplikasi lain atau fitur layar belah). Tetap berada di layar penuh ujian!', true);
+            if (!isCurrentlyAway) {
+                isCurrentlyAway = true;
+                flagExamLeave('Layar ujian kehilangan fokus (membuka jendela/aplikasi lain atau fitur layar belah). Tetap berada di layar penuh ujian!', true);
+            }
         };
 
         const handleWindowFocus = () => {
+            isCurrentlyAway = false;
             setIsExamObscured(false);
             requestExamWakeLock();
             setLiveStatus(prev => {
-                const currentCheat = prev[currentUser.id]?.cheat || false;
-                const newStatus = { ...prev, [currentUser.id]: { status: 'Mengerjakan', cheat: currentCheat, time: Date.now() } };
+                const prevItem = prev[currentUser.id] || {};
+                if (prevItem.locked) return prev;
+                const newStatus = {
+                    ...prev,
+                    [currentUser.id]: {
+                        ...prevItem,
+                        status: 'Mengerjakan',
+                        cheat: Boolean(prevItem.cheat),
+                        cheatCount: Number(prevItem.cheatCount) || 0,
+                        locked: false,
+                        subjectId: currentExamSubject?.id || prevItem.subjectId || null,
+                        sessionId: currentExamSubject?.sessionId || prevItem.sessionId || null,
+                        time: Date.now()
+                    }
+                };
                 updateGlobalState({ liveStatus: newStatus });
                 return newStatus;
             });
@@ -2217,6 +2328,73 @@ export default function App({ defaultLogin = 'student', onBack }) {
             }
         }
     }, [currentQIndex, role, studentStep]);
+
+    // Jika status siswa dikunci dari server (misal terdeteksi 3x mencontek), langsung keluarkan ke layar Terkunci
+    useEffect(() => {
+        if (role === 'student' && currentUser && studentStep === 'exam') {
+            const stLive = liveStatus?.[currentUser.id];
+            if (stLive?.locked) {
+                releaseExamWakeLock();
+                exitExamFullscreen();
+                setExamSecurityWarning(null);
+                setIsExamObscured(false);
+                setStudentStep('locked');
+            }
+        }
+    }, [role, currentUser, studentStep, liveStatus]);
+
+    // Auto-Generate / Rotasi Otomatis Token Ujian Setiap 11 Menit pada Sesi Ujian Aktif
+    useEffect(() => {
+        if ((role !== 'admin' && role !== 'guru') || !Array.isArray(activeExams) || activeExams.length === 0) {
+            return undefined;
+        }
+
+        const tickInterval = setInterval(() => {
+            const now = Date.now();
+            setTokenClockTick(now);
+
+            setActiveExams(prev => {
+                if (!Array.isArray(prev) || prev.length === 0) return prev;
+                let changed = false;
+                const curSchoolId = getActiveSchoolId();
+
+                const next = prev.map((ex, idx) => {
+                    const exSchool = ex.schoolId || masterSchoolId;
+                    if (exSchool !== curSchoolId) return ex;
+
+                    // Inisialisasi metadata rotasi bagi sesi ujian yang baru/lama
+                    if (!ex.tokenUpdatedAt || !ex.sessionId) {
+                        changed = true;
+                        return {
+                            ...ex,
+                            sessionId: ex.sessionId || `ses_${now}_${ex.subjectId}_${idx}`,
+                            startedAt: ex.startedAt || now,
+                            tokenUpdatedAt: ex.tokenUpdatedAt || now
+                        };
+                    }
+
+                    // Rotasi token otomatis tepat setelah 11 menit (660.000 ms)
+                    if (now - Number(ex.tokenUpdatedAt) >= TOKEN_ROTATION_INTERVAL_MS) {
+                        changed = true;
+                        return {
+                            ...ex,
+                            token: generateUniqueExamToken(ex.token),
+                            tokenUpdatedAt: now
+                        };
+                    }
+                    return ex;
+                });
+
+                if (changed) {
+                    updateGlobalState({ activeExams: next });
+                    return next;
+                }
+                return prev;
+            });
+        }, 1000);
+
+        return () => clearInterval(tickInterval);
+    }, [role, activeExams.length, selectedSchoolId, masterSchoolId]);
 
     useEffect(() => {
         // Auto-kick if admin stops the exam
@@ -2801,8 +2979,13 @@ export default function App({ defaultLogin = 'student', onBack }) {
             setCurrentUser(s);
             setSelectedSchoolId(studentSchoolId);
             setRole('student');
-            setStudentStep('token');
-            showToast("Login Siswa Berhasil!");
+            if (liveStatus?.[s.id]?.locked) {
+                setStudentStep('locked');
+                showToast("Akun ujian Anda terkunci karena 3x pelanggaran. Hubungi Pelaksana Live Ujian untuk reset.", "error");
+            } else {
+                setStudentStep('token');
+                showToast("Login Siswa Berhasil!");
+            }
         } else {
             showToast("NISN atau Password salah! Periksa kembali input Anda.", "error");
         }
@@ -2843,8 +3026,13 @@ export default function App({ defaultLogin = 'student', onBack }) {
         setCurrentUser(matchedStudent);
         setSelectedSchoolId(studentSchoolId);
         setRole('student');
-        setStudentStep('token');
-        showToast(`Login QR Berhasil! Selamat datang, ${matchedStudent.name}.`, "success");
+        if (liveStatus?.[matchedStudent.id]?.locked) {
+            setStudentStep('locked');
+            showToast("Akun ujian Anda terkunci karena 3x pelanggaran. Hubungi Pelaksana Live Ujian untuk reset.", "error");
+        } else {
+            setStudentStep('token');
+            showToast(`Login QR Berhasil! Selamat datang, ${matchedStudent.name}.`, "success");
+        }
         return true;
     };
 
@@ -2887,12 +3075,13 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 : (Array.isArray(exam.blueprint?.allowedTypes) && exam.blueprint.allowedTypes.length > 0 ? exam.blueprint.allowedTypes : [...ALL_QUESTION_TYPE_IDS]);
             const examTypeWeights = exam.typeWeights || exam.blueprint?.typeWeights || { ...DEFAULT_TYPE_WEIGHTS };
 
-            const alreadyTaken = results.find(r => r.studentName === currentUser.name && r.subject === subjectObj.name && r.token === exam.token);
-            if (alreadyTaken) {
-                setStudentScore(alreadyTaken.score);
+            // Cek apakah siswa ini sedang dalam status TERKUNCI karena mencontek 3x
+            const curLive = liveStatus?.[currentUser.id];
+            if (curLive?.locked && (!curLive.lockedSubjectId || Number(curLive.lockedSubjectId) === Number(subjectObj.id))) {
                 setCurrentExamSubject({
                     ...subjectObj,
                     token: exam.token,
+                    sessionId: exam.sessionId || null,
                     blueprint: exam.blueprint,
                     durationMinutes: durationMins,
                     semester: examSem,
@@ -2900,20 +3089,15 @@ export default function App({ defaultLogin = 'student', onBack }) {
                     allowedTypes: examAllowedTypes,
                     typeWeights: examTypeWeights
                 });
-                setStudentStep('result');
-        setConfirmSubmitExamOpen(false);
-        setMobileQuestionNavOpen(false);
-        setExamSecurityWarning(null);
-        setIsExamObscured(false);
-        releaseExamWakeLock();
-        exitExamFullscreen();
-                showToast("Anda sudah menyelesaikan sesi ujian ini.", "success");
+                setStudentStep('locked');
+                showToast("Akses ujian terkunci karena terdeteksi mencontek 3x! Minta Reset kepada Pelaksana Live Ujian.", "error");
                 return;
             }
 
             setCurrentExamSubject({
                 ...subjectObj,
                 token: exam.token,
+                sessionId: exam.sessionId || null,
                 blueprint: exam.blueprint,
                 durationMinutes: durationMins,
                 semester: examSem,
@@ -2924,6 +3108,22 @@ export default function App({ defaultLogin = 'student', onBack }) {
             setExamAnswers({});
             setCurrentQIndex(0);
             setExamTimeLeft(durationMins * 60);
+            setLiveStatus(prev => {
+                const newStatus = {
+                    ...prev,
+                    [currentUser.id]: {
+                        status: 'Siap Mengerjakan',
+                        cheat: false,
+                        cheatCount: 0,
+                        locked: false,
+                        subjectId: subjectObj.id,
+                        sessionId: exam.sessionId || null,
+                        time: Date.now()
+                    }
+                };
+                updateGlobalState({ liveStatus: newStatus });
+                return newStatus;
+            });
             showToast(`Token Valid! Durasi ujian: ${durationMins} menit.`, "success");
             setStudentStep('biodata');
         } else { showToast("Token tidak ditemukan / tidak aktif!", "error"); }
@@ -2959,12 +3159,24 @@ export default function App({ defaultLogin = 'student', onBack }) {
         });
 
         earned = Math.round(earned * 100) / 100;
-        const currentToken = currentExamSubject?.token || activeExams.find(ex => ex.subjectId === currentExamSubject?.id)?.token || '';
+        const activeExamEntry = activeExams.find(ex => ex.subjectId === currentExamSubject?.id);
+        const currentToken = activeExamEntry?.token || currentExamSubject?.token || '';
+        const currentSessionId = activeExamEntry?.sessionId || currentExamSubject?.sessionId || null;
         const finalScore = max > 0 ? Math.round(((earned / max) * 100) * 100) / 100 : 0;
+        const finishNow = new Date();
+        const finishDateStr = finishNow.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+        const finishTimeStr = finishNow.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/\./g, ':');
+
+        try {
+            if (currentExamSubject?.id) {
+                localStorage.removeItem(`equest_saved_exam_${currentUser.id}_${currentExamSubject.id}`);
+            }
+        } catch (_) { }
+
         setStudentScore(finalScore);
         setResults(prev => {
             const next = [...prev, {
-                id: Date.now(),
+                id: finishNow.getTime(),
                 studentId: currentUser.id,
                 nisn: currentUser.nisn || currentUser.nis || '',
                 studentName: currentUser.name,
@@ -2972,6 +3184,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 subject: currentExamSubject.name,
                 subjectId: currentExamSubject.id,
                 token: currentToken,
+                sessionId: currentSessionId,
                 score: finalScore,
                 semester: examSem,
                 academicYear: examYr,
@@ -2983,7 +3196,10 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 rawAnswersMap,
                 questionIds: examQuestions.map(q => q.id),
                 schoolId: currentUser.schoolId || currentExamSubject.schoolId || masterSchoolId,
-                submittedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                submittedTimestamp: finishNow.getTime(),
+                submittedDate: finishDateStr,
+                submittedAt: finishTimeStr,
+                submittedAtFull: `${finishDateStr}, ${finishTimeStr}`
             }];
             updateGlobalState({ results: next });
             return next;
@@ -2996,7 +3212,19 @@ export default function App({ defaultLogin = 'student', onBack }) {
         releaseExamWakeLock();
         exitExamFullscreen();
         setLiveStatus(prev => {
-            const newStatus = { ...prev, [currentUser.id]: { status: 'Selesai', cheat: false, time: Date.now() } };
+            const newStatus = {
+                ...prev,
+                [currentUser.id]: {
+                    status: 'Selesai',
+                    cheat: false,
+                    cheatCount: 0,
+                    locked: false,
+                    subjectId: currentExamSubject?.id || null,
+                    sessionId: currentSessionId,
+                    finishedAt: finishNow.getTime(),
+                    time: finishNow.getTime()
+                }
+            };
             updateGlobalState({ liveStatus: newStatus });
             return newStatus;
         });
@@ -3524,10 +3752,15 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
         const activeTypesWithQuota = selectedTypes.filter(tId => sanitizedCounts[tId] > 0);
         const durationMins = Math.max(5, parseInt(examBlueprint.durationMinutes) || 90);
-        const newToken = Math.random().toString(36).substring(2, 8).toUpperCase();
+        const nowTs = Date.now();
+        const newToken = generateUniqueExamToken();
+        const newSessionId = `ses_${nowTs}_${subIdNum}`;
         setActiveExams(prev => {
             const next = [...prev, {
+                sessionId: newSessionId,
                 token: newToken,
+                startedAt: nowTs,
+                tokenUpdatedAt: nowTs,
                 subjectId: subIdNum,
                 durationMinutes: durationMins,
                 allowedTypes: activeTypesWithQuota,
@@ -3559,16 +3792,92 @@ export default function App({ defaultLogin = 'student', onBack }) {
             academicYear: yr,
             typeCounts: { single: 0, multiple: 0, boolean: 0, matching: 0, short: 0, essay: 0 }
         }));
-        showToast(`Ujian ${formatSemesterLabel(sem)} aktif! Token: ${newToken} (${pointsSummary.totalQuestions} Soal • Total 100 Poin)`);
+        showToast(`Ujian ${formatSemesterLabel(sem)} aktif! Token: ${newToken} (Berganti otomatis setiap 11 menit)`);
     };
 
-    const stopExam = (token) => {
+    const stopExam = (examIdentifier) => {
         setActiveExams(p => {
-            const next = p.filter(e => e.token !== token);
+            const next = p.filter(e => (e.sessionId ? e.sessionId !== examIdentifier && e.token !== examIdentifier : e.token !== examIdentifier));
             updateGlobalState({ activeExams: next });
             return next;
         });
-        showToast("Sesi dihentikan.");
+        showToast("Sesi ujian dihentikan.");
+    };
+
+    const rotateExamTokenNow = (examObj) => {
+        const nowTs = Date.now();
+        const freshToken = generateUniqueExamToken(examObj?.token);
+        setActiveExams(prev => {
+            const next = prev.map(ex => {
+                const isTarget = (examObj?.sessionId && ex.sessionId === examObj.sessionId) || ex.token === examObj?.token;
+                if (!isTarget) return ex;
+                return {
+                    ...ex,
+                    token: freshToken,
+                    tokenUpdatedAt: nowTs
+                };
+            });
+            updateGlobalState({ activeExams: next });
+            return next;
+        });
+        setTokenClockTick(nowTs);
+        showToast(`Token baru berhasil di-generate: ${freshToken} (siklus 11 menit diulang).`, "success");
+    };
+
+    const handleResetLiveStudent = (studentObj, subjectObj = null) => {
+        if (!studentObj?.id) return;
+        const nowTs = Date.now();
+        setLiveStatus(prev => {
+            const newStatus = {
+                ...prev,
+                [studentObj.id]: {
+                    status: 'Siap Masuk (Di-reset)',
+                    cheat: false,
+                    cheatCount: 0,
+                    locked: false,
+                    lockedSubjectId: null,
+                    lockedSubjectName: '',
+                    subjectId: subjectObj?.id || null,
+                    resetAt: nowTs,
+                    time: nowTs
+                }
+            };
+            updateGlobalState({ liveStatus: newStatus });
+            return newStatus;
+        });
+        showToast(`Akses ujian "${studentObj.name}" berhasil di-reset! Siswa dapat masuk kembali menggunakan token aktif.`, "success");
+    };
+
+    const handleResetAllLockedStudents = (studentsInClass = [], subjectObj = null) => {
+        const nowTs = Date.now();
+        let resetCount = 0;
+        setLiveStatus(prev => {
+            const next = { ...prev };
+            studentsInClass.forEach(st => {
+                const cur = next[st.id];
+                if (cur?.locked || (Number(cur?.cheatCount) || 0) > 0) {
+                    resetCount++;
+                    next[st.id] = {
+                        status: 'Siap Masuk (Di-reset)',
+                        cheat: false,
+                        cheatCount: 0,
+                        locked: false,
+                        lockedSubjectId: null,
+                        lockedSubjectName: '',
+                        subjectId: subjectObj?.id || null,
+                        resetAt: nowTs,
+                        time: nowTs
+                    };
+                }
+            });
+            if (resetCount > 0) {
+                updateGlobalState({ liveStatus: next });
+            }
+            return next;
+        });
+        if (resetCount > 0) {
+            showToast(`Berhasil me-reset ${resetCount} peserta pada kelas ini!`, "success");
+        }
     };
     const toggleGroup = (group) => setOpenMenuGroups(prev => ({ ...prev, [group]: !prev[group] }));
 
@@ -4811,7 +5120,85 @@ Aturan Penting:
                     </div>
                 )}
 
-                {studentStep === 'token' ? (
+                {studentStep === 'locked' ? (() => {
+                    const stLive = liveStatus?.[currentUser.id];
+                    const isStillLocked = Boolean(stLive?.locked);
+                    return (
+                        <div className="min-h-[100dvh] flex items-center justify-center p-4 sm:p-6 overflow-y-auto bg-slate-950/95">
+                            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-6 sm:p-8 text-center border-2 border-rose-500/80 space-y-5 my-auto animate-fade-in">
+                                {isStillLocked ? (
+                                    <>
+                                        <div className="w-20 h-20 rounded-3xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto shadow-inner">
+                                            <Lock size={40} />
+                                        </div>
+                                        <div className="space-y-2">
+                                            <span className="inline-block px-3 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-black uppercase tracking-wider">
+                                                Akses Ujian Diblokir Otomatis (3/3 Pelanggaran)
+                                            </span>
+                                            <h2 className="text-xl sm:text-2xl font-black text-slate-900 leading-tight">
+                                                Anda Dikeluarkan dari Ruang Ujian
+                                            </h2>
+                                            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                                                Sistem mendeteksi <strong>3 kali indikasi kecurangan / keluar dari layar ujian</strong> atas nama <strong className="text-slate-900">{currentUser.name}</strong> ({currentUser.class}).
+                                            </p>
+                                        </div>
+
+                                        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-left space-y-1.5">
+                                            <p className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5">
+                                                <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+                                                Cara Masuk Kembali:
+                                            </p>
+                                            <p className="text-xs text-amber-800 leading-relaxed">
+                                                Silakan lapor dan minta <strong>Reset Peserta</strong> kepada Pengawas / Pelaksana Live Ujian. Setelah di-reset, layar ini otomatis terbuka kembali.
+                                            </p>
+                                        </div>
+
+                                        <div className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold">
+                                            <Loader2 size={15} className="animate-spin text-rose-600" />
+                                            <span>Menunggu Reset dari Pelaksana Live Ujian...</span>
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => setRole(null)}
+                                            className="w-full py-3 rounded-2xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs cursor-pointer transition-colors"
+                                        >
+                                            Keluar ke Halaman Login
+                                        </button>
+                                    </>
+                                ) : (
+                                    <>
+                                        <div className="w-20 h-20 rounded-3xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                                            <CheckCircle size={42} />
+                                        </div>
+                                        <div className="space-y-2">
+                                            <span className="inline-block px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-black uppercase tracking-wider">
+                                                Akses Telah Di-reset Pengawas
+                                            </span>
+                                            <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                                                Silakan Masuk Kembali
+                                            </h2>
+                                            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                                                Pelaksana Live Ujian telah membuka kunci akun Anda. Masukkan token ujian yang sedang aktif untuk melanjutkan pengerjaan dengan jujur.
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setExamViolationCount(0);
+                                                setExamSecurityWarning(null);
+                                                setStudentStep('token');
+                                            }}
+                                            className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm shadow-lg shadow-indigo-600/20 cursor-pointer active:scale-95 transition-all"
+                                        >
+                                            Masukkan Token Ujian Aktif →
+                                        </button>
+                                    </>
+                                )}
+                            </div>
+                        </div>
+                    );
+                })() : studentStep === 'token' ? (
                     <div className="min-h-[100dvh] flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
                         <form onSubmit={handleTokenSubmit} className="bg-white p-6 sm:p-8 rounded-3xl shadow-xl w-full max-w-sm space-y-5 text-center border border-slate-100 animate-fade-in my-auto">
                             <div className="bg-indigo-50 p-4 rounded-2xl inline-flex text-indigo-600 mb-1">
@@ -4868,6 +5255,13 @@ Aturan Penting:
                                 </div>
 
                                 <button onClick={() => {
+                                    // Tolak masuk jika akun siswa sedang dikunci karena 3x mencontek
+                                    if (liveStatus?.[currentUser.id]?.locked) {
+                                        setStudentStep('locked');
+                                        showToast("Akun Anda masih terkunci! Minta Reset kepada Pelaksana Live Ujian.", "error");
+                                        return;
+                                    }
+
                                     const baseQ = getMyQuestions().filter(q => {
                                         const matchSubject = q.subjectId === currentExamSubject?.id;
                                         const matchSem = normalizeSemesterValue(q.semester, 'Ganjil') === activeExamSemester;
@@ -4887,19 +5281,56 @@ Aturan Penting:
                                         })
                                         : baseQ;
 
-                                    const shuffled = prepareShuffledExamQuestions(finalQuestions, examTypeWeights);
-                                    const durationSeconds = Math.max(1, parseInt(currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes) || 90) * 60;
+                                    let nextQuestions = prepareShuffledExamQuestions(finalQuestions, examTypeWeights);
+                                    let nextSeconds = Math.max(1, parseInt(currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes) || 90) * 60;
+                                    let nextAnswers = {};
+                                    let nextQIdx = 0;
+
+                                    // Pulihkan jawaban sementara jika siswa baru saja di-reset setelah sempat terkunci pada mapel yang sama
+                                    try {
+                                        const savedRaw = localStorage.getItem(`equest_saved_exam_${currentUser.id}_${currentExamSubject?.id}`);
+                                        if (savedRaw) {
+                                            const parsedSaved = JSON.parse(savedRaw);
+                                            if (Array.isArray(parsedSaved?.shuffledExamQuestions) && parsedSaved.shuffledExamQuestions.length > 0) {
+                                                nextQuestions = parsedSaved.shuffledExamQuestions;
+                                                nextAnswers = parsedSaved.examAnswers || {};
+                                                nextSeconds = Math.max(60, Number(parsedSaved.examTimeLeft) || nextSeconds);
+                                                nextQIdx = Math.min(nextQuestions.length - 1, Math.max(0, Number(parsedSaved.currentQIndex) || 0));
+                                            }
+                                            localStorage.removeItem(`equest_saved_exam_${currentUser.id}_${currentExamSubject?.id}`);
+                                        }
+                                    } catch (_) { }
+
+                                    const nowTs = Date.now();
                                     setExamViolationCount(0);
                                     setExamSecurityWarning(null);
                                     setIsExamObscured(false);
                                     setConfirmSubmitExamOpen(false);
                                     setMobileQuestionNavOpen(false);
-                                    setShuffledExamQuestions(shuffled);
-                                    setExamTimeLeft(durationSeconds);
+                                    setShuffledExamQuestions(nextQuestions);
+                                    setExamAnswers(nextAnswers);
+                                    setCurrentQIndex(nextQIdx);
+                                    setExamTimeLeft(nextSeconds);
                                     setStudentStep('exam');
                                     requestExamFullscreen();
                                     requestExamWakeLock();
-                                    setLiveStatus(prev => { const newStatus = { ...prev, [currentUser.id]: { status: 'Mengerjakan', cheat: false, time: Date.now() } }; updateGlobalState({ liveStatus: newStatus }); return newStatus; });
+                                    setLiveStatus(prev => {
+                                        const newStatus = {
+                                            ...prev,
+                                            [currentUser.id]: {
+                                                status: 'Mengerjakan',
+                                                cheat: false,
+                                                cheatCount: 0,
+                                                locked: false,
+                                                subjectId: currentExamSubject?.id || null,
+                                                sessionId: currentExamSubject?.sessionId || null,
+                                                startedAt: nowTs,
+                                                time: nowTs
+                                            }
+                                        };
+                                        updateGlobalState({ liveStatus: newStatus });
+                                        return newStatus;
+                                    });
                                 }} className="w-full bg-indigo-600 text-white py-3.5 rounded-2xl font-bold text-sm hover:bg-indigo-700 shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all">
                                     <Maximize2 size={16} />
                                     <span>MULAI KERJAKAN (LAYAR PENUH)</span>
@@ -8831,8 +9262,16 @@ Aturan Penting:
                                                     return true;
                                                 }).map(exam => {
                                                     const sub = getMySubjects().find(s => s.id === exam.subjectId);
+                                                    const classStudents = getMyStudents().filter(st => st.class === sub?.class);
+                                                    const tokenBaseTs = Number(exam.tokenUpdatedAt || exam.startedAt || tokenClockTick);
+                                                    const tokenRemainingMs = Math.max(0, TOKEN_ROTATION_INTERVAL_MS - Math.max(0, tokenClockTick - tokenBaseTs));
+                                                    const tokenRemSecTotal = Math.ceil(tokenRemainingMs / 1000);
+                                                    const tokenRemMins = Math.floor(tokenRemSecTotal / 60).toString().padStart(2, '0');
+                                                    const tokenRemSecs = (tokenRemSecTotal % 60).toString().padStart(2, '0');
+                                                    const lockedInClassCount = classStudents.filter(st => Boolean(liveStatus?.[st.id]?.locked)).length;
+
                                                     return (
-                                                        <div key={exam.token} className="bg-white p-5 rounded-2xl border border-rose-200 shadow-sm relative overflow-hidden flex flex-col">
+                                                        <div key={exam.sessionId || exam.subjectId || exam.token} className="bg-white p-5 rounded-2xl border border-rose-200 shadow-sm relative overflow-hidden flex flex-col">
                                                             <div className="absolute top-0 right-0 bg-rose-500 text-white text-[9px] font-bold tracking-wider px-3 py-1 rounded-bl-xl">LIVE NOW</div>
                                                             <h4 className="text-lg font-bold text-slate-800 mb-0.5 mt-1">{sub?.name}</h4>
                                                             <div className="flex flex-wrap items-center gap-2 mb-4">
@@ -8845,40 +9284,139 @@ Aturan Penting:
                                                                 </span>
                                                             </div>
 
-                                                            <div className="bg-rose-50 p-4 rounded-xl text-center mb-5 border border-rose-100">
-                                                                <p className="text-rose-500 text-[10px] font-bold uppercase tracking-widest mb-1">Token Akses</p>
-                                                                <p className="text-3xl font-black font-mono text-rose-600 tracking-widest">{exam.token}</p>
+                                                            {/* KOTAK TOKEN DINAMIS DENGAN HITUNG MUNDUR ROTASI OTOMATIS 11 MENIT */}
+                                                            <div className="bg-rose-50 p-4 rounded-xl text-center mb-5 border border-rose-100 space-y-2">
+                                                                <p className="text-rose-500 text-[10px] font-bold uppercase tracking-widest">Token Akses Aktif</p>
+                                                                <p className="text-3xl font-black font-mono text-rose-600 tracking-widest select-all">{exam.token}</p>
+                                                                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white text-rose-700 border border-rose-200 text-[10.5px] font-extrabold font-mono tabular-nums shadow-2xs">
+                                                                        <RefreshCw size={11} className="animate-spin" style={{ animationDuration: '4s' }} />
+                                                                        Auto-Generate Token: {tokenRemMins}:{tokenRemSecs} (Siklus 11m)
+                                                                    </span>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => rotateExamTokenNow(exam)}
+                                                                        title="Generate token baru sekarang"
+                                                                        className="px-2.5 py-1 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold transition-colors cursor-pointer"
+                                                                    >
+                                                                        Acak Sekarang
+                                                                    </button>
+                                                                </div>
                                                             </div>
 
                                                             <div className="bg-slate-50 rounded-xl border border-slate-100 mb-5 overflow-hidden flex-1 flex flex-col">
-                                                                <div className="bg-slate-100 px-4 py-3 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase tracking-wider flex justify-between items-center">
-                                                                    <span>Peserta Ujian</span>
-                                                                    <span className="bg-white px-2.5 py-1 rounded-md shadow-sm border border-slate-200 text-slate-700">{getMyStudents().filter(st => st.class === sub?.class).length} Siswa</span>
+                                                                <div className="bg-slate-100 px-4 py-3 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase tracking-wider flex flex-wrap justify-between items-center gap-2">
+                                                                    <div className="flex items-center gap-2">
+                                                                        <span>Peserta Ujian</span>
+                                                                        {lockedInClassCount > 0 && (
+                                                                            <span className="bg-rose-600 text-white px-2 py-0.5 rounded-full text-[10px] font-extrabold animate-pulse">
+                                                                                {lockedInClassCount} Terkunci
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        {lockedInClassCount > 0 && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => handleResetAllLockedStudents(classStudents, sub)}
+                                                                                className="bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1 rounded-md text-[10px] font-extrabold shadow-2xs cursor-pointer transition-colors"
+                                                                            >
+                                                                                Reset Semua Terkunci
+                                                                            </button>
+                                                                        )}
+                                                                        <span className="bg-white px-2.5 py-1 rounded-md shadow-sm border border-slate-200 text-slate-700">{classStudents.length} Siswa</span>
+                                                                    </div>
                                                                 </div>
                                                                 <div className="max-h-96 overflow-y-auto custom-scrollbar p-2 flex-1">
-                                                                    {getMyStudents().filter(st => st.class === sub?.class).map(st => {
+                                                                    {classStudents.map(st => {
                                                                         const ls = liveStatus[st.id] || { status: 'Offline' };
-                                                                        const hasFinished = getMyResults().some(r => r.studentName === st.name && r.subject === sub?.name && r.token === exam.token);
-                                                                        const displayStatus = hasFinished ? 'Selesai' : ls.status;
+                                                                        const isSameOrUnspecifiedSub = !ls.subjectId || Number(ls.subjectId) === Number(sub?.id);
+                                                                        const isLocked = Boolean(ls.locked) && (!ls.lockedSubjectId || Number(ls.lockedSubjectId) === Number(sub?.id));
+                                                                        const cheatCount = isSameOrUnspecifiedSub ? (Number(ls.cheatCount) || 0) : 0;
+                                                                        const isActivelyWorking = isSameOrUnspecifiedSub && (
+                                                                            ls.status === 'Mengerjakan' ||
+                                                                            ls.status === 'Mencontek' ||
+                                                                            ls.status === 'Siap Mengerjakan' ||
+                                                                            ls.status === 'Siap Masuk (Di-reset)'
+                                                                        );
+
+                                                                        // Cek apakah sudah selesai di sesi ini, NAMUN jika siswa login & mengerjakan lagi pada mapel yang sama, wajib tampil "Mengerjakan"!
+                                                                        const finishedInSession = getMyResults().some(r =>
+                                                                            (r.studentId === st.id || r.studentName === st.name) &&
+                                                                            (r.subjectId === sub?.id || r.subject === sub?.name) &&
+                                                                            (
+                                                                                (exam.sessionId && r.sessionId === exam.sessionId) ||
+                                                                                r.token === exam.token ||
+                                                                                (exam.startedAt && Number(r.submittedTimestamp || r.id) >= Number(exam.startedAt))
+                                                                            )
+                                                                        );
+
+                                                                        let displayStatus = 'Offline';
+                                                                        if (isLocked) {
+                                                                            displayStatus = 'Terkunci (3x Curang)';
+                                                                        } else if (isActivelyWorking) {
+                                                                            displayStatus = ls.status;
+                                                                        } else if ((isSameOrUnspecifiedSub && ls.status === 'Selesai') || finishedInSession) {
+                                                                            displayStatus = 'Selesai';
+                                                                        } else if (isSameOrUnspecifiedSub && ls.status) {
+                                                                            displayStatus = ls.status;
+                                                                        }
+
+                                                                        const badgeTone = isLocked
+                                                                            ? 'bg-rose-600 text-white border-rose-700'
+                                                                            : displayStatus === 'Mencontek'
+                                                                                ? 'bg-rose-100 text-rose-700 border-rose-200'
+                                                                                : displayStatus === 'Mengerjakan' || displayStatus === 'Siap Mengerjakan'
+                                                                                    ? 'bg-blue-100 text-blue-700 border-blue-200'
+                                                                                    : displayStatus === 'Siap Masuk (Di-reset)'
+                                                                                        ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                                                                        : displayStatus === 'Selesai'
+                                                                                            ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                                                                            : 'bg-slate-200 text-slate-500 border-slate-300';
+
                                                                         return (
-                                                                            <div key={st.id} className="flex justify-between items-center p-3 text-sm border-b border-slate-100 last:border-0 hover:bg-white transition-colors rounded-lg">
-                                                                                <div className="flex items-center gap-2.5">
-                                                                                    <span className="font-bold text-slate-700">{st.name}</span>
-                                                                                    {ls.cheat && !hasFinished && <div className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse shadow-[0_0_8px_rgba(225,29,72,0.6)]" title="Indikasi Mencontek / Keluar Tab"></div>}
+                                                                            <div key={st.id} className={`flex flex-wrap justify-between items-center gap-2 p-3 text-sm border-b border-slate-100 last:border-0 transition-colors rounded-xl ${isLocked ? 'bg-rose-50/80' : 'hover:bg-white'}`}>
+                                                                                <div className="flex items-center gap-2 min-w-0">
+                                                                                    <span className="font-bold text-slate-800 truncate">{st.name}</span>
+                                                                                    {cheatCount > 0 && displayStatus !== 'Selesai' && (
+                                                                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 ${isLocked ? 'bg-rose-600 text-white' : 'bg-amber-100 text-amber-800 border border-amber-300'}`} title="Jumlah Peringatan Kecurangan">
+                                                                                            {cheatCount}/{MAX_CHEAT_VIOLATIONS}x
+                                                                                        </span>
+                                                                                    )}
+                                                                                    {ls.cheat && displayStatus !== 'Selesai' && !isLocked && (
+                                                                                        <div className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse shadow-[0_0_8px_rgba(225,29,72,0.6)] shrink-0" title="Indikasi Mencontek / Keluar Layar" />
+                                                                                    )}
                                                                                 </div>
-                                                                                <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider ${displayStatus === 'Selesai' ? 'bg-emerald-100 text-emerald-700 border border-emerald-200' :
-                                                                                    displayStatus === 'Mencontek' ? 'bg-rose-100 text-rose-700 border border-rose-200' :
-                                                                                        displayStatus === 'Mengerjakan' ? 'bg-blue-100 text-blue-700 border border-blue-200' :
-                                                                                            'bg-slate-200 text-slate-500 border border-slate-300'
-                                                                                    }`}>{displayStatus}</span>
+                                                                                <div className="flex items-center gap-1.5 ml-auto">
+                                                                                    <span className={`px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider border ${badgeTone}`}>
+                                                                                        {displayStatus}
+                                                                                    </span>
+                                                                                    {(isLocked || cheatCount > 0 || displayStatus !== 'Offline') && (
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={() => handleResetLiveStudent(st, sub)}
+                                                                                            title="Reset pelanggaran & buka kunci akses ujian peserta ini"
+                                                                                            className={`px-2.5 py-1 rounded-md text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition-all active:scale-95 ${
+                                                                                                isLocked
+                                                                                                    ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-xs animate-pulse'
+                                                                                                    : cheatCount > 0
+                                                                                                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                                                                                                        : 'bg-white hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 border border-slate-200'
+                                                                                            }`}
+                                                                                        >
+                                                                                            <RefreshCw size={11} />
+                                                                                            <span>{isLocked ? 'Reset & Buka Kunci' : 'Reset'}</span>
+                                                                                        </button>
+                                                                                    )}
+                                                                                </div>
                                                                             </div>
                                                                         );
                                                                     })}
                                                                 </div>
                                                             </div>
-                                                            <button onClick={() => stopExam(exam.token)} className="mt-auto w-full bg-white border border-slate-200 text-slate-600 py-2 rounded-lg font-semibold hover:bg-rose-50 hover:border-rose-200 hover:text-rose-600 transition-colors text-xs">Akhiri Sesi Ini</button>
+                                                            <button onClick={() => stopExam(exam.sessionId || exam.token)} className="mt-auto w-full bg-white border border-slate-200 text-slate-600 py-2 rounded-lg font-semibold hover:bg-rose-50 hover:border-rose-200 hover:text-rose-600 transition-colors text-xs cursor-pointer">Akhiri Sesi Ini</button>
                                                         </div>
-                                                    )
+                                                    );
                                                 })}
                                             </div>
                                         </div>

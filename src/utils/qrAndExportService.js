@@ -2,7 +2,8 @@ import QRCode from 'qrcode';
 import {
     analyzeStudentResult,
     buildCollectiveAnalysisSummary,
-    formatSemesterLabel
+    formatSemesterLabel,
+    formatExamCompletionDateTime
 } from './examEngine.js';
 
 const qrDataUrlCache = new Map();
@@ -452,11 +453,13 @@ export const downloadSingleStudentAnalysisPdf = async ({
 
     // Hitung tinggi dinamis Kotak Biodata Kiri & Ringkasan Skor Kanan agar nama/mapel panjang tidak pernah menabrak kolom
     const colW = (usableW - 10) / 2; // 86 mm masing-masing kolom
+    const completionDt = formatExamCompletionDateTime(result);
     const leftBioItems = [
         { k: 'Nama Peserta', v: result?.studentName || '-' },
         { k: 'NISN', v: studentNisn || '-' },
         { k: 'Kelas', v: result?.class || '-' },
-        { k: 'Mata Pelajaran', v: result?.subject || '-' }
+        { k: 'Mata Pelajaran', v: result?.subject || '-' },
+        { k: 'Waktu Selesai', v: completionDt.fullLabel }
     ];
 
     const preparedBio = leftBioItems.map((b) => ({
@@ -679,6 +682,7 @@ export const downloadSingleStudentAnalysisExcel = async ({
     const XLSX = await loadSheetJS();
     const analysis = analyzeStudentResult(result, subjectQuestions);
 
+    const completionDt = formatExamCompletionDateTime(result);
     const rows = [
         ['LAPORAN ANALISIS JAWABAN UJIAN SISWA (PERORANGAN)'],
         ['Satuan Pendidikan', schoolData?.name || '-'],
@@ -687,6 +691,7 @@ export const downloadSingleStudentAnalysisExcel = async ({
         ['NISN', studentNisn || '-'],
         ['Kelas', result?.class || '-'],
         ['Mata Pelajaran', result?.subject || '-'],
+        ['Tanggal & Waktu Selesai', completionDt.fullLabel],
         ['Jumlah Soal', analysis.totalQuestions],
         ['Jumlah Benar', analysis.correctCount],
         ['Jumlah Benar Sebagian', analysis.partialCount],
@@ -766,13 +771,14 @@ export const downloadCollectiveAnalysisExcel = async ({
         ['Nilai Tertinggi / Terendah', `${collective.highestScore.toFixed(1)} / ${collective.lowestScore.toFixed(1)}`],
         ['Ketuntasan Kolektif (>=75)', `${collective.passCount} Lulus / ${collective.remedialCount} Remedial (${collective.passRate}%)`],
         [],
-        ['Rank', 'NISN', 'Nama Peserta', 'Kelas', 'Mata Pelajaran', 'Jumlah Soal', 'Jumlah Benar', 'Benar Sebagian', 'Jumlah Salah', 'Poin Diperoleh', 'Total Bobot', 'Nilai Akhir', 'Status']
+        ['Rank', 'NISN', 'Nama Peserta', 'Kelas', 'Mata Pelajaran', 'Tanggal & Waktu Selesai', 'Jumlah Soal', 'Jumlah Benar', 'Benar Sebagian', 'Jumlah Salah', 'Poin Diperoleh', 'Total Bobot', 'Nilai Akhir', 'Status']
     ];
 
     let maxQCount = 0;
     const analyzedRecords = collective.studentRecords.map(({ result: res, analysis }, idx) => {
         const stObj = studentsList.find(st => st.id === res.studentId || st.name === res.studentName);
         const nisn = res.nisn || res.nis || stObj?.nisn || stObj?.nis || '-';
+        const dtInfo = formatExamCompletionDateTime(res);
         if (analysis.items.length > maxQCount) maxQCount = analysis.items.length;
 
         summaryRows.push([
@@ -781,6 +787,7 @@ export const downloadCollectiveAnalysisExcel = async ({
             res.studentName,
             res.class,
             res.subject,
+            dtInfo.fullLabel,
             analysis.totalQuestions,
             analysis.correctCount,
             analysis.partialCount,
@@ -819,7 +826,7 @@ export const downloadCollectiveAnalysisExcel = async ({
         ]);
     });
 
-    const matrixHeader = ['No', 'NISN', 'Nama Peserta', 'Kelas', 'Mata Pelajaran', 'Benar', 'Sebagian', 'Salah', 'Nilai Akhir'];
+    const matrixHeader = ['No', 'NISN', 'Nama Peserta', 'Kelas', 'Mata Pelajaran', 'Tanggal & Waktu Selesai', 'Benar', 'Sebagian', 'Salah', 'Nilai Akhir'];
     for (let qIdx = 1; qIdx <= maxQCount; qIdx++) {
         matrixHeader.push(`Soal ${qIdx} (Status & Jawaban)`);
         matrixHeader.push(`Poin S${qIdx}`);
@@ -832,12 +839,14 @@ export const downloadCollectiveAnalysisExcel = async ({
     ];
 
     analyzedRecords.forEach(({ res, nisn, analysis }, idx) => {
+        const dtInfo = formatExamCompletionDateTime(res);
         const row = [
             idx + 1,
             nisn,
             res.studentName,
             res.class,
             res.subject,
+            dtInfo.fullLabel,
             analysis.correctCount,
             analysis.partialCount,
             analysis.wrongCount,
@@ -860,7 +869,7 @@ export const downloadCollectiveAnalysisExcel = async ({
     const wb = XLSX.utils.book_new();
     const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
     wsSummary['!cols'] = [
-        { wch: 7 }, { wch: 16 }, { wch: 28 }, { wch: 12 }, { wch: 24 },
+        { wch: 7 }, { wch: 16 }, { wch: 28 }, { wch: 12 }, { wch: 24 }, { wch: 24 },
         { wch: 12 }, { wch: 13 }, { wch: 15 }, { wch: 13 }, { wch: 14 },
         { wch: 12 }, { wch: 12 }, { wch: 12 }
     ];
@@ -1052,25 +1061,27 @@ export const downloadCollectiveAnalysisPdf = async ({
         y += 6;
     };
 
-    // TABEL 1: Peringkat & Rekap Peserta (Total Lebar = 12+30+64+24+50+15+17+20+17+21+16+20 = 306 mm)
+    // TABEL 1: Peringkat & Rekap Peserta (Total Lebar = 10+26+52+18+42+34+13+15+18+15+22+16+25 = 306 mm)
     const studentCols = [
-        { title: 'Rank', w: 12, align: 'center' },
-        { title: 'NISN', w: 30, align: 'center' },
-        { title: 'Nama Peserta', w: 64, align: 'left' },
-        { title: 'Kelas', w: 24, align: 'center' },
-        { title: 'Mata Pelajaran', w: 50, align: 'left' },
-        { title: 'Soal', w: 15, align: 'center' },
-        { title: 'Benar', w: 17, align: 'center' },
-        { title: 'Sebagian', w: 20, align: 'center' },
-        { title: 'Salah', w: 17, align: 'center' },
-        { title: 'Poin', w: 21, align: 'center' },
+        { title: 'Rank', w: 10, align: 'center' },
+        { title: 'NISN', w: 26, align: 'center' },
+        { title: 'Nama Peserta', w: 52, align: 'left' },
+        { title: 'Kelas', w: 18, align: 'center' },
+        { title: 'Mata Pelajaran', w: 42, align: 'left' },
+        { title: 'Tgl & Waktu Selesai', w: 34, align: 'center' },
+        { title: 'Soal', w: 13, align: 'center' },
+        { title: 'Benar', w: 15, align: 'center' },
+        { title: 'Sebagian', w: 18, align: 'center' },
+        { title: 'Salah', w: 15, align: 'center' },
+        { title: 'Poin', w: 22, align: 'center' },
         { title: 'Nilai', w: 16, align: 'center' },
-        { title: 'Status', w: 20, align: 'center' }
+        { title: 'Status', w: 25, align: 'center' }
     ];
 
     const studentRows = collective.studentRecords.map(({ result: res, analysis: an }, idx) => {
         const stObj = studentsList.find(st => st.id === res.studentId || st.name === res.studentName);
         const nisn = res.nisn || res.nis || stObj?.nisn || stObj?.nis || '-';
+        const dtInfo = formatExamCompletionDateTime(res);
         const passed = an.finalScore >= 75;
         return [
             { text: String(idx + 1), bold: true },
@@ -1078,6 +1089,7 @@ export const downloadCollectiveAnalysisPdf = async ({
             { text: res.studentName || '-', bold: true },
             res.class || '-',
             res.subject || '-',
+            dtInfo.fullLabel,
             String(an.totalQuestions),
             { text: String(an.correctCount), bold: true, color: [5, 150, 105] },
             { text: String(an.partialCount), color: [180, 83, 9] },

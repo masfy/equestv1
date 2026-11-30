@@ -12,12 +12,14 @@ import {
     FileSpreadsheet,
     Trash2,
     Target,
-    ListChecks
+    ListChecks,
+    Clock
 } from 'lucide-react';
 import {
     analyzeStudentResult,
     buildCollectiveAnalysisSummary,
-    formatSemesterLabel
+    formatSemesterLabel,
+    formatExamCompletionDateTime
 } from '../utils/examEngine';
 
 export function StudentAnswerDetailView({
@@ -69,6 +71,11 @@ export function StudentAnswerDetailView({
                                 <span>Mapel: <strong className="text-slate-800">{resultItem?.subject || '-'}</strong></span>
                                 <span className="text-slate-300">•</span>
                                 <span className="text-purple-700 font-semibold">{formatSemesterLabel(resultItem?.semester || 'Ganjil')}</span>
+                                <span className="text-slate-300">•</span>
+                                <span className="inline-flex items-center gap-1 text-slate-700 font-semibold bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                                    <Clock size={11} className="text-indigo-600" />
+                                    Selesai: {formatExamCompletionDateTime(resultItem).fullLabel}
+                                </span>
                             </div>
                         </div>
                     </div>
@@ -522,6 +529,7 @@ export default function CollectiveAnalysisDashboard({
                                 <th className="p-3.5 w-14 text-center">Rank</th>
                                 <th className="p-3.5">Peserta Didik</th>
                                 <th className="p-3.5">Kelas & Mapel</th>
+                                <th className="p-3.5">Waktu & Tgl Selesai</th>
                                 <th className="p-3.5 text-center">Rincian Jawaban</th>
                                 <th className="p-3.5 text-center">Skor & Poin</th>
                                 <th className="p-3.5 text-center">Status</th>
@@ -559,6 +567,20 @@ export default function CollectiveAnalysisDashboard({
                                                 {res.class}
                                             </span>
                                             <span className="text-xs font-semibold text-slate-700">{res.subject}</span>
+                                        </td>
+                                        <td className="p-3.5 whitespace-nowrap">
+                                            {(() => {
+                                                const dtInfo = formatExamCompletionDateTime(res);
+                                                return (
+                                                    <div className="text-left">
+                                                        <div className="text-xs font-bold text-slate-800">{dtInfo.dateLabel}</div>
+                                                        <div className="text-[11px] font-semibold text-indigo-600 flex items-center gap-1 mt-0.5">
+                                                            <Clock size={11} />
+                                                            <span>{dtInfo.timeLabel}</span>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })()}
                                         </td>
                                         <td className="p-3.5 text-center">
                                             <div className="inline-flex flex-wrap items-center justify-center gap-1.5">

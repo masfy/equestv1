@@ -64,6 +64,53 @@ export const formatSemesterLabel = (rawSem) => {
     return norm === 'Genap' ? 'Semester 2 (Genap)' : 'Semester 1 (Ganjil)';
 };
 
+export const formatExamCompletionDateTime = (resultObj) => {
+    if (!resultObj || typeof resultObj !== 'object') {
+        return { dateLabel: '-', timeLabel: '-', fullLabel: '-' };
+    }
+
+    const explicitDate = String(resultObj.submittedDate || '').trim();
+    const explicitTime = String(resultObj.submittedAt || '').trim();
+
+    if (explicitDate && explicitTime) {
+        return {
+            dateLabel: explicitDate,
+            timeLabel: explicitTime,
+            fullLabel: `${explicitDate}, ${explicitTime}`
+        };
+    }
+
+    // Fallback pintar dari timestamp (submittedTimestamp atau id numerik berbasis Date.now())
+    const rawTs = Number(resultObj.submittedTimestamp || resultObj.id);
+    if (!isNaN(rawTs) && rawTs > 1577836800000 && rawTs < 4102444800000) {
+        const dt = new Date(rawTs);
+        const derivedDate = dt.toLocaleDateString('id-ID', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric'
+        });
+        const derivedTime = explicitTime || dt.toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit'
+        }).replace(/\./g, ':');
+        return {
+            dateLabel: derivedDate,
+            timeLabel: derivedTime,
+            fullLabel: `${derivedDate}, ${derivedTime}`
+        };
+    }
+
+    if (explicitTime) {
+        return {
+            dateLabel: '-',
+            timeLabel: explicitTime,
+            fullLabel: explicitTime
+        };
+    }
+
+    return { dateLabel: '-', timeLabel: '-', fullLabel: '-' };
+};
+
 /**
  * Menghitung ringkasan total butir soal & total poin dari konfigurasi jumlah soal tiap tipe & bobot poin per tipe.
  */
