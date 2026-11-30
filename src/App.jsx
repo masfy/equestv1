@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { db } from './firebase';
 import { collection, doc, onSnapshot, setDoc, deleteDoc, getDocs, updateDoc } from 'firebase/firestore';
-import { aiService, DEFAULT_AI_MODEL, sanitizeModelId, parseAiJsonArray, normalizeExtractedQuestions } from './services/aiService';
+import { aiService, DEFAULT_AI_MODEL, sanitizeModelId, parseAiJsonArray, normalizeExtractedQuestions, enforceExactOptionCount } from './services/aiService';
 import PwaInstallPrompt from './components/PwaInstallPrompt';
 import QrScannerModal, { StudentQrImage } from './components/QrScannerModal';
 import StudentCardsManager from './components/StudentCardsManager';
@@ -27,6 +27,8 @@ import {
 import {
     detectJenjangFromContext,
     getTkaFrameworkInfo,
+    getStimulusMaxChars,
+    clampStimulusWacanaLength,
     buildTkaSystemInstruction
 } from './utils/tkaFramework';
 import {
@@ -1611,6 +1613,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [analysisFilterSubject, setAnalysisFilterSubject] = useState('');
     const [selectedSubjectForQuestions, setSelectedSubjectForQuestions] = useState(null);
     const [questionFormType, setQuestionFormType] = useState('single');
+    const [questionOptionCount, setQuestionOptionCount] = useState(4);
     const [questionWeightInput, setQuestionWeightInput] = useState(DEFAULT_TYPE_WEIGHTS.single);
     const [questionOptions, setQuestionOptions] = useState(['', '', '', '', '']);
     const [questionSingleKey, setQuestionSingleKey] = useState(0);
@@ -1630,6 +1633,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [questionUseStimulus, setQuestionUseStimulus] = useState(false);
     const [questionStimulusId, setQuestionStimulusId] = useState('');
     const [stimulusType, setStimulusType] = useState('text'); // 'text' | 'table' | 'image' | 'combined'
+    const [stimulusContentDraft, setStimulusContentDraft] = useState('');
     const [stimulusTableRaw, setStimulusTableRaw] = useState('');
     const [stimulusPreviewImage, setStimulusPreviewImage] = useState('');
     const [activeStimulusModal, setActiveStimulusModal] = useState(null); // popup pratinjau stimulus
@@ -1688,6 +1692,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [aiParams, setAiParams] = useState({
         subject: '',
         jenjang: 'SD',
+        optionCount: 4,
         capaianPembelajaran: '',
         tujuanPembelajaranList: [''],
         semester: activeSemester,
@@ -1698,9 +1703,29 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [aiLoading, setAiLoading] = useState(false);
     const [aiDrafts, setAiDrafts] = useState([]);
 
+    const openAiStudioModal = (prefillSubjectObj = null, prefillSemester = null) => {
+        const mySubs = getMySubjects();
+        const targetSub = prefillSubjectObj || selectedSubjectForQuestions || mySubs.find(s => String(s.id) === String(aiParams.subject)) || mySubs[0] || null;
+        const autoJenjang = detectJenjangFromContext(targetSub, currentActiveSchool);
+        const defaultOpt = Math.min(5, Math.max(2, Number(currentActiveSchool?.optionCount) || 4));
+        const normSem = normalizeSemesterValue(prefillSemester || questionSemesterFilter || activeSemester, 'Ganjil');
+
+        setAiParams(prev => ({
+            ...prev,
+            subject: targetSub ? String(targetSub.id) : prev.subject,
+            jenjang: autoJenjang,
+            optionCount: prev.optionCount >= 2 && prev.optionCount <= 5 ? prev.optionCount : defaultOpt,
+            semester: normSem,
+            academicYear: targetSub?.academicYear || activeAcademicYear
+        }));
+        setAiStep(1);
+        setAiWizardOpen(true);
+    };
+
     // Sinkronkan Tahun Pelajaran, Semester, & Jenjang aktif pada e-Quest AI Studio TKA, Bank Soal & Pusat Ujian saat sekolah aktif dimuat / berganti
     useEffect(() => {
         const normSem = normalizeSemesterValue(activeSemester, 'Ganjil');
+        const schoolOpt = Math.min(5, Math.max(2, Number(currentActiveSchool?.optionCount) || 4));
         setQuestionSemesterFilter(normSem);
         setExamBlueprint(prev => ({
             ...prev,
@@ -1711,12 +1736,13 @@ export default function App({ defaultLogin = 'student', onBack }) {
             ...prev,
             semester: normSem,
             academicYear: activeAcademicYear,
+            optionCount: schoolOpt,
             jenjang: detectJenjangFromContext(
                 getMySubjects().find(s => String(s.id) === String(prev.subject)),
                 currentActiveSchool
             )
         }));
-    }, [activeAcademicYear, activeSemester, selectedSchoolId, currentActiveSchool?.name]);
+    }, [activeAcademicYear, activeSemester, selectedSchoolId, currentActiveSchool?.name, currentActiveSchool?.optionCount]);
 
     const handleDetectAiModels = async (keyToTest, autoNotify = true) => {
         const activeSId = getActiveSchoolId();
@@ -2055,21 +2081,25 @@ export default function App({ defaultLogin = 'student', onBack }) {
             setQuestionUseStimulus(Boolean(item?.stimulusId));
             setQuestionStimulusId(item?.stimulusId ? String(item.stimulusId) : '');
 
-            const optCount = Math.max(Number(currentActiveSchool.optionCount) || 5, 5);
-            if (item && (qType === 'single' || qType === 'multiple')) {
+            const schoolDefaultOpt = Math.min(5, Math.max(2, Number(currentActiveSchool.optionCount) || 4));
+            if (item?.id && (qType === 'single' || qType === 'multiple')) {
                 const existingOpts = Array.isArray(item.options) ? item.options : [];
-                setQuestionOptions(Array.from({ length: optCount }, (_, idx) => String(existingOpts[idx] ?? '')));
+                const filledLen = existingOpts.filter(o => String(o ?? '').trim() !== '').length;
+                const activeOptLen = filledLen >= 2 ? Math.min(5, Math.max(2, filledLen)) : schoolDefaultOpt;
+                setQuestionOptionCount(activeOptLen);
+                setQuestionOptions(Array.from({ length: 5 }, (_, idx) => String(existingOpts[idx] ?? '')));
                 if (qType === 'single') {
                     const parsedIdx = parseInt(item.correct);
-                    setQuestionSingleKey(!isNaN(parsedIdx) && parsedIdx >= 0 ? parsedIdx : 0);
+                    setQuestionSingleKey(!isNaN(parsedIdx) && parsedIdx >= 0 && parsedIdx < activeOptLen ? parsedIdx : 0);
                     setQuestionMultiKeys(['0']);
                 } else {
-                    const parsedMulti = String(item.correct ?? '0').split(',').map(s => s.trim()).filter(Boolean);
+                    const parsedMulti = String(item.correct ?? '0').split(',').map(s => s.trim()).filter(s => s !== '' && Number(s) < activeOptLen);
                     setQuestionMultiKeys(parsedMulti.length > 0 ? parsedMulti : ['0']);
                     setQuestionSingleKey(0);
                 }
             } else {
-                setQuestionOptions(Array.from({ length: optCount }, () => ''));
+                setQuestionOptionCount(schoolDefaultOpt);
+                setQuestionOptions(['', '', '', '', '']);
                 setQuestionSingleKey(0);
                 setQuestionMultiKeys(['0']);
             }
@@ -2109,6 +2139,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         }
         if (type === 'stimulus') {
             setStimulusType(item?.type || 'text');
+            setStimulusContentDraft(item?.content || '');
             const rawTbl = item?.tableData && item.tableData.length > 0
                 ? item.tableData.map(row => Array.isArray(row) ? row.join(' | ') : String(row)).join('\n')
                 : '';
@@ -2954,7 +2985,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         } else if (modalType === 'question') {
             const currentSchoolId = getActiveSchoolId();
             const qType = questionFormType || d.type || 'single';
-            const optCount = Number(currentActiveSchool.optionCount) || 5;
+            const optCount = Math.min(5, Math.max(2, Number(questionOptionCount) || Number(currentActiveSchool.optionCount) || 4));
             let correctData = '';
             let optionsData = [];
 
@@ -3009,6 +3040,15 @@ export default function App({ defaultLogin = 'student', onBack }) {
             }
 
             const chosenStimulusId = questionUseStimulus && questionStimulusId ? parseInt(questionStimulusId) : null;
+            if (chosenStimulusId) {
+                const usedByOthers = getMyQuestions().filter(
+                    q => q.stimulusId === chosenStimulusId && (!editingItem?.id || q.id !== editingItem.id)
+                ).length;
+                if (usedByOthers >= 3) {
+                    showToast("Ketentuan Stimulus: 1 stimulus maksimal hanya dapat digunakan untuk 3 soal! Silakan pilih atau buat stimulus lain.", "error");
+                    return;
+                }
+            }
 
             const newQ = {
                 id: editingItem?.id ? editingItem.id : Date.now(),
@@ -3029,6 +3069,15 @@ export default function App({ defaultLogin = 'student', onBack }) {
             setQuestions(p => { const next = editingItem?.id ? p.map(i => i.id === newQ.id ? newQ : i) : [...p, newQ]; updateGlobalState({ questions: next }); return next; });
         } else if (modalType === 'stimulus') {
             const currentSchoolId = getActiveSchoolId();
+            const targetSubObj = getMySubjects().find(s => s.id === (parseInt(d.subjectId) || selectedSubjectForQuestions?.id));
+            const stimJenjang = detectJenjangFromContext(targetSubObj, currentActiveSchool);
+            const maxCharsAllowed = getStimulusMaxChars(stimJenjang);
+            const effStimType = stimulusType || d.type || 'text';
+            const rawContentVal = (d.content !== undefined ? d.content : stimulusContentDraft || '').trim();
+            if ((effStimType === 'text' || effStimType === 'combined') && rawContentVal.length > maxCharsAllowed) {
+                showToast(`Teks wacana stimulus jenjang ${stimJenjang} maksimal ${maxCharsAllowed} karakter (saat ini ${rawContentVal.length} karakter).`, "error");
+                return;
+            }
             const rawLines = (d.tableDataRaw || stimulusTableRaw || '').trim();
             let parsedTable = [];
             if (rawLines) {
@@ -3039,10 +3088,10 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 });
             }
             const newStimulus = {
-                id: editingItem ? editingItem.id : Date.now(),
+                id: editingItem?.id ? editingItem.id : Date.now(),
                 title: (d.title || '').trim() || 'Stimulus Soal',
-                type: stimulusType || d.type || 'text',
-                content: (d.content || '').trim(),
+                type: effStimType,
+                content: rawContentVal,
                 imageUrl: (d.imageUrl || stimulusPreviewImage || '').trim(),
                 tableData: parsedTable,
                 source: (d.source || '').trim(),
@@ -3051,7 +3100,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 schoolId: editingItem?.schoolId || currentSchoolId
             };
             setStimuli(p => {
-                const next = editingItem ? p.map(i => i.id === newStimulus.id ? newStimulus : i) : [...p, newStimulus];
+                const next = editingItem?.id ? p.map(i => i.id === newStimulus.id ? newStimulus : i) : [...p, newStimulus];
                 updateGlobalState({ stimuli: next });
                 return next;
             });
@@ -3313,6 +3362,10 @@ export default function App({ defaultLogin = 'student', onBack }) {
         const targetYear = aiParams.academicYear || activeAcademicYear;
         const subObj = getMySubjects().find(s => s.id === parseInt(aiParams.subject));
         const activeJenjang = aiParams.jenjang || detectJenjangFromContext(subObj, currentActiveSchool);
+        const chosenOptionCount = Math.min(5, Math.max(2, Number(aiParams.optionCount) || Number(currentActiveSchool.optionCount) || 4));
+        const optionLettersLabel = Array.from({ length: chosenOptionCount }, (_, idx) => String.fromCharCode(65 + idx)).join(', ');
+        const maxStimChars = getStimulusMaxChars(activeJenjang);
+        const minStimulusGroups = Math.max(1, Math.ceil(totalQ / 3));
         const tkaRuleBlock = buildTkaSystemInstruction({
             jenjang: activeJenjang,
             subjectName: subObj?.name || '',
@@ -3331,8 +3384,10 @@ ${numberedTpText}
 
 ${tkaRuleBlock}
 
-Ketentuan Distribusi Bentuk & Kognitif Soal:
-- Opsi Pilihan Ganda (single / multiple): Maksimal ${currentActiveSchool.optionCount || 5} opsi.
+Ketentuan Distribusi Bentuk, Opsi Jawaban, Stimulus & Kognitif Soal:
+- JUMLAH OPSI PILIHAN GANDA (single & multiple): WAJIB TEPAT ${chosenOptionCount} opsi (${optionLettersLabel}). Setiap soal "single" maupun "multiple" HARUS memiliki array "options" berisi tepat ${chosenOptionCount} pilihan jawaban!
+- ATURAN KUOTA STIMULUS: 1 stimulus HANYA BOLEH digunakan MAKSIMAL untuk 3 butir soal (1–3 soal per stimulus). Untuk ${totalQ} soal ini, jika menggunakan stimulus WAJIB dibagi menjadi minimal ${minStimulusGroups} judul & wacana stimulus yang BERBEDA!
+- ATURAN PANJANG TEKS WACANA STIMULUS (stimulusType = "text"): Maksimal ${maxStimChars} karakter untuk jenjang ${activeJenjang}, dan SANGAT DIUTAMAKAN DI BAWAH ${maxStimChars} karakter (sekitar ${activeJenjang === 'SMP' ? '110–180' : '85–135'} karakter, kalimat utuh, padat, jelas).
 - Jumlah Soal Pilihan Ganda (single): ${aiParams.counts.single}
 - Jumlah Soal PG Kompleks (multiple): ${aiParams.counts.multiple}
 - Jumlah Soal Benar/Salah (boolean): ${aiParams.counts.boolean} (Setiap soal boolean WAJIB berisi 3 pernyataan turunan di array "options", dan "correct" berisi kunci tiap pernyataan dipisah koma seperti "B,S,B")
@@ -3351,18 +3406,18 @@ Format Output WAJIB berupa Array JSON murni (tanpa blok markdown \`\`\`json) den
     "indicator": "Disajikan wacana/konteks ..., peserta didik dapat ...",
     "difficulty": "LOTS|MOTS|HOTS",
     "weight": 2,
-    "stimulusTitle": "Judul Wacana / Tabel Kontekstual TKA (kosongkan jika tidak memakai wacana)",
+    "stimulusTitle": "Judul Wacana / Tabel Kontekstual TKA (kosongkan jika tidak memakai stimulus, maks 3 soal per stimulus)",
     "stimulusType": "text|table",
-    "stimulusContent": "Isi wacana kontekstual atau tabel dipisah | per kolom dan \\n per baris",
+    "stimulusContent": "Isi wacana padat di bawah ${maxStimChars} karakter (untuk text) atau tabel dipisah | per kolom dan \\n per baris",
     "text": "Pertanyaan lengkap tanpa nomor urut",
-    "options": ["Opsi A / Pernyataan 1", "Opsi B / Pernyataan 2"],
+    "options": ${JSON.stringify(Array.from({ length: chosenOptionCount }, (_, idx) => `Opsi ${String.fromCharCode(65 + idx)}`))},
     "correct": "0"
   }
 ]
 Aturan Bobot Poin & Kunci Jawaban:
 - Bedakan "weight" (bobot poin) sesuai tipe soal: single = 2, boolean = 3, short = 3, multiple = 4, matching = 4, essay = 6.
-- "correct" untuk single adalah index angka string ("0" s/d "${(currentActiveSchool.optionCount || 5) - 1}").
-- "correct" untuk multiple adalah daftar index dipisah koma (misal "0,2").
+- "correct" untuk single adalah index angka string ("0" s/d "${chosenOptionCount - 1}").
+- "correct" untuk multiple adalah daftar index angka dipisah koma dalam rentang 0 s/d ${chosenOptionCount - 1} (misal ${chosenOptionCount >= 3 ? '"0,2"' : '"0,1"'}).
 - "correct" untuk boolean adalah rangkaian "B" dan "S" dipisah koma sesuai urutan pernyataan di "options" (misal "B,S,B").
 - "correct" untuk matching adalah pasangan "Pernyataan Kiri | Pasangan Kanan" dipisah baris baru (\\n).
 - "correct" untuk short/essay adalah kunci jawaban atau pedoman penskorannya.
@@ -3376,19 +3431,40 @@ Aturan Bobot Poin & Kunci Jawaban:
             });
 
             const parsedQuestions = parseAiJsonArray(responseText);
-            const normalized = normalizeExtractedQuestions(parsedQuestions);
-            const mappedQuestions = normalized.map((m, idx) => ({
-                ...m,
-                capaianPembelajaran: m.capaianPembelajaran || cleanCp,
-                tujuanPembelajaran: m.tujuanPembelajaran || validTpList[idx % validTpList.length] || validTpList[0],
-                semester: targetSem,
-                academicYear: targetYear,
-                id: `draft_${Date.now()}_${idx}`
-            }));
+            const normalized = normalizeExtractedQuestions(parsedQuestions, { targetOptionCount: chosenOptionCount });
+
+            // Pastikan 1 stimulus maksimal dipakai untuk 3 soal & panjang wacana sesuai batas jenjang (150 SD / 200 SMP)
+            const stimGroupCounts = new Map();
+            const mappedQuestions = normalized.map((m, idx) => {
+                const clampedContent = clampStimulusWacanaLength(m.stimulusContent, activeJenjang, m.stimulusType);
+                let cleanTitle = String(m.stimulusTitle || '').trim();
+                if (clampedContent && !cleanTitle) {
+                    cleanTitle = `Stimulus TKA ${Math.floor(idx / 3) + 1}`;
+                }
+                if (cleanTitle || clampedContent) {
+                    const groupKey = `${cleanTitle.toLowerCase()}||${clampedContent.toLowerCase()}`;
+                    const seenCount = stimGroupCounts.get(groupKey) || 0;
+                    stimGroupCounts.set(groupKey, seenCount + 1);
+                    if (seenCount >= 3) {
+                        const batchNum = Math.floor(seenCount / 3) + 1;
+                        cleanTitle = `${cleanTitle} (Bagian ${batchNum})`;
+                    }
+                }
+                return {
+                    ...m,
+                    stimulusTitle: cleanTitle,
+                    stimulusContent: clampedContent,
+                    capaianPembelajaran: m.capaianPembelajaran || cleanCp,
+                    tujuanPembelajaran: m.tujuanPembelajaran || validTpList[idx % validTpList.length] || validTpList[0],
+                    semester: targetSem,
+                    academicYear: targetYear,
+                    id: `draft_${Date.now()}_${idx}`
+                };
+            });
 
             setAiDrafts(mappedQuestions);
             setAiStep(2);
-            showToast(`e-Quest AI Studio TKA berhasil menyusun ${mappedQuestions.length} butir soal via ${usedModel}!`, "success");
+            showToast(`e-Quest AI Studio TKA berhasil menyusun ${mappedQuestions.length} butir soal (${chosenOptionCount} opsi PG) via ${usedModel}!`, "success");
         } catch (err) {
             console.error(err);
             showToast("Gagal men-generate soal TKA: " + err.message, "error");
@@ -3410,22 +3486,39 @@ Aturan Bobot Poin & Kunci Jawaban:
         const parseTbl = (raw) =>
             String(raw || '').trim().split('\n').filter(Boolean).map(r => (r.includes('|') ? r.split('|').map(c => c.trim()) : [r.trim()]));
 
+        const activeJenjangSave = aiParams.jenjang || 'SD';
+        const stimLinkCounter = new Map();
+        (Array.isArray(questions) ? questions : []).forEach(q => {
+            if (q?.stimulusId) {
+                stimLinkCounter.set(q.stimulusId, (stimLinkCounter.get(q.stimulusId) || 0) + 1);
+            }
+        });
+
         const finalQuestions = aiDrafts.map((d, idx) => {
             let linkedStimId = d.stimulusId || null;
             const sTitle = String(d.stimulusTitle || '').trim();
-            const sBody = String(d.stimulusContent || '').trim();
+            const sBody = clampStimulusWacanaLength(d.stimulusContent || '', activeJenjangSave, d.stimulusType);
             if (!linkedStimId && (sTitle || sBody)) {
-                const effTitle = sTitle || `Stimulus TKA #${idx + 1}`;
-                const foundStim = nextStimuli.find(
+                const baseTitle = sTitle || `Stimulus TKA #${Math.floor(idx / 3) + 1}`;
+                const candidateStim = nextStimuli.find(
                     st =>
                         (st.schoolId || masterSchoolId) === curSchoolId &&
                         (!st.subjectId || st.subjectId === subId) &&
-                        String(st.title || '').toLowerCase().trim() === effTitle.toLowerCase()
+                        String(st.title || '').toLowerCase().trim() === baseTitle.toLowerCase() &&
+                        (stimLinkCounter.get(st.id) || 0) < 3
                 );
-                if (foundStim) {
-                    linkedStimId = foundStim.id;
+                if (candidateStim) {
+                    linkedStimId = candidateStim.id;
+                    stimLinkCounter.set(linkedStimId, (stimLinkCounter.get(linkedStimId) || 0) + 1);
                 } else if (sBody) {
                     const isTable = String(d.stimulusType || '').toLowerCase() === 'table';
+                    const sameBaseCount = nextStimuli.filter(
+                        st =>
+                            (st.schoolId || masterSchoolId) === curSchoolId &&
+                            (!st.subjectId || st.subjectId === subId) &&
+                            String(st.title || '').toLowerCase().startsWith(baseTitle.toLowerCase())
+                    ).length;
+                    const effTitle = sameBaseCount > 0 ? `${baseTitle} (${sameBaseCount + 1})` : baseTitle;
                     const newStim = {
                         id: baseTs + 50000 + idx,
                         title: effTitle,
@@ -3433,13 +3526,14 @@ Aturan Bobot Poin & Kunci Jawaban:
                         content: isTable ? '' : sBody,
                         tableData: isTable ? parseTbl(sBody) : [],
                         imageUrl: '',
-                        source: `e-Quest AI Studio TKA (${aiParams.jenjang || 'TKA'})`,
+                        source: `e-Quest AI Studio TKA (${activeJenjangSave})`,
                         subjectId: subId,
                         createdAt: new Date().toISOString(),
                         schoolId: curSchoolId
                     };
                     nextStimuli.push(newStim);
                     linkedStimId = newStim.id;
+                    stimLinkCounter.set(linkedStimId, 1);
                     createdStimCount++;
                 }
             }
@@ -5227,14 +5321,60 @@ Aturan Penting:
                                                                 </li>
                                                             ))}
                                                         </ul>
+                                                        <div className="pt-2.5 mt-2 border-t border-indigo-200/60 flex flex-wrap items-center gap-2 text-[11px]">
+                                                            <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 font-bold">
+                                                                📌 1 Stimulus Maks. 3 Soal
+                                                            </span>
+                                                            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+                                                                📝 Wacana {aiParams.jenjang || 'SD'}: Maks. {getStimulusMaxChars(aiParams.jenjang || 'SD')} Karakter
+                                                            </span>
+                                                        </div>
                                                     </div>
                                                 );
                                             })()}
-                                            <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
-                                                <div className="flex justify-between items-center border-b border-slate-100 pb-3 mb-4">
-                                                    <h4 className="font-bold text-slate-700 flex items-center gap-2"><Layers size={18} /> Komposisi Bentuk Soal</h4>
-                                                    <div className="bg-fuchsia-50 text-fuchsia-700 px-3 py-1 rounded-lg text-xs font-black">Total: {totalAiSoal}</div>
+                                            <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+                                                <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+                                                    <h4 className="font-bold text-slate-700 flex items-center gap-2"><Layers size={18} /> Komposisi Bentuk & Opsi Soal</h4>
+                                                    <div className="bg-fuchsia-50 text-fuchsia-700 px-3 py-1 rounded-lg text-xs font-black">Total: {totalAiSoal} Soal</div>
                                                 </div>
+
+                                                {/* Pilihan Jumlah Opsi Jawaban Pilihan Ganda: 2 (A,B), 3 (A,B,C), 4 (A,B,C,D), 5 (A,B,C,D,E) */}
+                                                <div className="bg-indigo-50/50 border border-indigo-100 rounded-xl p-3.5 space-y-2">
+                                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                                        <label className="text-[11px] font-extrabold text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
+                                                            <CheckSquare size={14} className="text-indigo-600" />
+                                                            Jumlah Opsi Jawaban Pilihan Ganda
+                                                        </label>
+                                                        <span className="text-[10px] font-semibold text-indigo-600">
+                                                            Berlaku untuk PG Tunggal & PG Kompleks
+                                                        </span>
+                                                    </div>
+                                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                                        {[
+                                                            { val: 2, label: '2 (A, B)' },
+                                                            { val: 3, label: '3 (A, B, C)' },
+                                                            { val: 4, label: '4 (A, B, C, D)' },
+                                                            { val: 5, label: '5 (A, B, C, D, E)' }
+                                                        ].map(optItem => {
+                                                            const isPicked = Number(aiParams.optionCount || 4) === optItem.val;
+                                                            return (
+                                                                <button
+                                                                    key={optItem.val}
+                                                                    type="button"
+                                                                    onClick={() => setAiParams(prev => ({ ...prev, optionCount: optItem.val }))}
+                                                                    className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                                                                        isPicked
+                                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                                                            : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
+                                                                    }`}
+                                                                >
+                                                                    {optItem.label}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+
                                                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
                                                     <div><label className="block text-[10px] font-bold text-slate-500 mb-1 leading-tight">PG Tunggal</label><input type="number" min="0" value={aiParams.counts.single} onChange={e => setAiParams({ ...aiParams, counts: { ...aiParams.counts, single: e.target.value } })} className="w-full p-2.5 border border-slate-200 rounded-xl text-center font-bold text-sm outline-none focus:border-fuchsia-400 bg-slate-50" /></div>
                                                     <div><label className="block text-[10px] font-bold text-slate-500 mb-1 leading-tight">PG Kompleks</label><input type="number" min="0" value={aiParams.counts.multiple} onChange={e => setAiParams({ ...aiParams, counts: { ...aiParams.counts, multiple: e.target.value } })} className="w-full p-2.5 border border-slate-200 rounded-xl text-center font-bold text-sm outline-none focus:border-fuchsia-400 bg-slate-50" /></div>
@@ -5313,23 +5453,48 @@ Aturan Penting:
                                                     </div>
                                                 </div>
 
-                                                {(draft.stimulusTitle || draft.stimulusContent) && (
-                                                    <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200 space-y-2">
-                                                        <label className="text-[10px] font-extrabold text-amber-800 uppercase tracking-wider block">Stimulus TKA (Wacana / Tabel Data)</label>
-                                                        <input
-                                                            value={draft.stimulusTitle || ''}
-                                                            onChange={(e) => handleAiFieldChange(idx, 'stimulusTitle', e.target.value)}
-                                                            placeholder="Judul Stimulus..."
-                                                            className="w-full p-2 bg-white border border-amber-200 rounded-lg text-xs font-bold text-slate-800 outline-none"
-                                                        />
-                                                        <textarea
-                                                            value={draft.stimulusContent || ''}
-                                                            onChange={(e) => handleAiFieldChange(idx, 'stimulusContent', e.target.value)}
-                                                            rows="3"
-                                                            className="w-full p-2.5 bg-white border border-amber-200 rounded-lg text-xs text-slate-700 outline-none leading-relaxed"
-                                                        />
-                                                    </div>
-                                                )}
+                                                {(draft.stimulusTitle || draft.stimulusContent) && (() => {
+                                                    const maxDraftStimChars = getStimulusMaxChars(aiParams.jenjang || 'SD');
+                                                    const isDraftTable = String(draft.stimulusType || '').toLowerCase() === 'table';
+                                                    const curStimLen = String(draft.stimulusContent || '').length;
+                                                    const sameStimUsedCount = aiDrafts.filter(
+                                                        item =>
+                                                            String(item.stimulusTitle || '').trim().toLowerCase() === String(draft.stimulusTitle || '').trim().toLowerCase() &&
+                                                            String(item.stimulusTitle || '').trim() !== ''
+                                                    ).length || 1;
+                                                    return (
+                                                        <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200 space-y-2">
+                                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                <label className="text-[10px] font-extrabold text-amber-800 uppercase tracking-wider">
+                                                                    Stimulus TKA ({isDraftTable ? 'Tabel Data' : `Wacana ${aiParams.jenjang || 'SD'}`})
+                                                                </label>
+                                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${sameStimUsedCount <= 3 ? 'bg-white text-amber-800 border-amber-200' : 'bg-rose-100 text-rose-700 border-rose-300'}`}>
+                                                                        Kuota Stimulus: {sameStimUsedCount}/3 Soal
+                                                                    </span>
+                                                                    {!isDraftTable && (
+                                                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${curStimLen <= maxDraftStimChars ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-100 text-rose-700 border-rose-300'}`}>
+                                                                            {curStimLen}/{maxDraftStimChars} karakter
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                            <input
+                                                                value={draft.stimulusTitle || ''}
+                                                                onChange={(e) => handleAiFieldChange(idx, 'stimulusTitle', e.target.value)}
+                                                                placeholder="Judul Stimulus (1 judul maks. untuk 3 soal)..."
+                                                                className="w-full p-2 bg-white border border-amber-200 rounded-lg text-xs font-bold text-slate-800 outline-none"
+                                                            />
+                                                            <textarea
+                                                                value={draft.stimulusContent || ''}
+                                                                maxLength={isDraftTable ? undefined : maxDraftStimChars}
+                                                                onChange={(e) => handleAiFieldChange(idx, 'stimulusContent', isDraftTable ? e.target.value : e.target.value.slice(0, maxDraftStimChars))}
+                                                                rows="2"
+                                                                className="w-full p-2.5 bg-white border border-amber-200 rounded-lg text-xs text-slate-700 outline-none leading-relaxed"
+                                                            />
+                                                        </div>
+                                                    );
+                                                })()}
 
                                                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-100">
                                                     <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-2">Redaksi Pertanyaan</label>
@@ -5512,6 +5677,15 @@ Aturan Penting:
                         </span>
                     )}
                     <button
+                        type="button"
+                        onClick={() => openAiStudioModal()}
+                        className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 text-white font-extrabold text-[10px] shadow-xs flex items-center gap-1 cursor-pointer active:scale-95 shrink-0"
+                        title="Buka e-Quest AI Studio TKA"
+                    >
+                        <Sparkles size={13} className="text-amber-300" />
+                        <span>AI Studio</span>
+                    </button>
+                    <button
                         onClick={() => setRole(null)}
                         className="p-1.5 rounded-xl bg-rose-50 text-rose-600 border border-rose-200/80 hover:bg-rose-100 transition-colors"
                         title="Keluar"
@@ -5582,9 +5756,27 @@ Aturan Penting:
                     <div className="space-y-1">
                         {sidebarExpanded && <div className="flex justify-between items-center px-3 mb-2 cursor-pointer group" onClick={() => toggleGroup('evaluasi')}><p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest group-hover:text-indigo-500 transition-colors">Akademik & Ujian</p>{openMenuGroups.evaluasi ? <ChevronUp size={14} className="text-slate-400" /> : <ChevronDown size={14} className="text-slate-400" />}</div>}
                         {(!sidebarExpanded || openMenuGroups.evaluasi) && (
-                            <><button onClick={() => setAdminMenu('subjects')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${adminMenu === 'subjects' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'} ${!sidebarExpanded && 'justify-center'}`}><BookOpen size={20} />{sidebarExpanded && 'Mata Pelajaran'}</button>
-                                <button onClick={() => setAdminMenu('questions')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${adminMenu === 'questions' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'} ${!sidebarExpanded && 'justify-center'}`}><FileText size={20} />{sidebarExpanded && 'Bank Soal'}</button>
-                                {(role === 'admin' || role === 'guru') && <button onClick={() => setAdminMenu('token')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${adminMenu === 'token' ? 'bg-rose-50 text-rose-600' : 'text-slate-500 hover:bg-slate-100'} ${!sidebarExpanded && 'justify-center'}`}><MonitorPlay size={20} />{sidebarExpanded && 'Pusat Ujian (LIVE)'}</button>}</>
+                            <>
+                                <button onClick={() => setAdminMenu('subjects')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${adminMenu === 'subjects' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'} ${!sidebarExpanded && 'justify-center'}`}><BookOpen size={20} />{sidebarExpanded && 'Mata Pelajaran'}</button>
+                                <button onClick={() => setAdminMenu('questions')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${adminMenu === 'questions' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'} ${!sidebarExpanded && 'justify-center'}`}><FileText size={20} />{sidebarExpanded && 'Bank Soal'}</button>
+                                <button
+                                    type="button"
+                                    onClick={() => openAiStudioModal()}
+                                    title="e-Quest AI Studio TKA (Generator Soal Otomatis)"
+                                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold transition-all cursor-pointer bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 text-white shadow-sm shadow-indigo-600/20 hover:opacity-95 ${!sidebarExpanded && 'justify-center'}`}
+                                >
+                                    <Sparkles size={19} className="text-amber-300 shrink-0" />
+                                    {sidebarExpanded && (
+                                        <div className="flex items-center justify-between flex-1 min-w-0">
+                                            <span className="truncate">e-Quest AI Studio</span>
+                                            <span className="text-[9px] font-black uppercase bg-white/20 px-1.5 py-0.5 rounded-md border border-white/25 shrink-0">
+                                                TKA
+                                            </span>
+                                        </div>
+                                    )}
+                                </button>
+                                {(role === 'admin' || role === 'guru') && <button onClick={() => setAdminMenu('token')} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${adminMenu === 'token' ? 'bg-rose-50 text-rose-600' : 'text-slate-500 hover:bg-slate-100'} ${!sidebarExpanded && 'justify-center'}`}><MonitorPlay size={20} />{sidebarExpanded && 'Pusat Ujian (LIVE)'}</button>}
+                            </>
                         )}
                     </div>
 
@@ -5657,7 +5849,16 @@ Aturan Penting:
                             </div>
                         )}
                     </div>
-                    <div className="flex items-center gap-4 text-xs font-semibold text-slate-500">
+                    <div className="flex items-center gap-3 text-xs font-semibold text-slate-500">
+                        <button
+                            type="button"
+                            onClick={() => openAiStudioModal()}
+                            className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 hover:opacity-95 text-white font-extrabold text-xs shadow-sm shadow-indigo-600/20 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                        >
+                            <Sparkles size={14} className="text-amber-300" />
+                            <span>e-Quest AI Studio TKA</span>
+                        </button>
+                        <div className="h-4 w-px bg-slate-200" />
                         <span>Tahun: <strong className="text-slate-800">{activeAcademicYear}</strong></span>
                         <span>•</span>
                         <span>Semester: <strong className="text-indigo-600">{activeSemester}</strong></span>
@@ -5724,8 +5925,16 @@ Aturan Penting:
                                             </div>
                                         </div>
 
-                                        {/* Status System Badges */}
+                                        {/* Status System Badges & Tombol Langsung AI Studio */}
                                         <div className="flex flex-col sm:flex-row md:flex-col gap-2 shrink-0 w-full sm:w-auto">
+                                            <button
+                                                type="button"
+                                                onClick={() => openAiStudioModal()}
+                                                className="bg-gradient-to-r from-amber-400 via-amber-300 to-yellow-300 hover:from-amber-300 hover:to-yellow-200 text-slate-950 px-4 py-2.5 rounded-2xl font-black text-xs shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-95"
+                                            >
+                                                <Sparkles size={16} className="text-indigo-800" />
+                                                <span>Buka e-Quest AI Studio TKA</span>
+                                            </button>
                                             <div className="bg-emerald-500/20 border border-emerald-400/30 px-3.5 py-2 rounded-2xl flex items-center gap-2.5 backdrop-blur-sm">
                                                 <span className="relative flex h-2.5 w-2.5">
                                                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
@@ -5987,14 +6196,14 @@ Aturan Penting:
                                     </h3>
                                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
                                         <button
-                                            onClick={() => { setAiStep(1); setAiWizardOpen(true); }}
+                                            onClick={() => openAiStudioModal()}
                                             className="p-3.5 rounded-2xl bg-gradient-to-br from-purple-50 to-fuchsia-50 border border-purple-200/80 hover:border-purple-400 text-left transition-all hover:-translate-y-0.5 cursor-pointer shadow-2xs group"
                                         >
-                                            <div className="w-8 h-8 rounded-xl bg-purple-600 text-white flex items-center justify-center mb-2 shadow-xs group-hover:scale-110 transition-transform">
-                                                <BrainCircuit size={17} />
+                                            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 text-white flex items-center justify-center mb-2 shadow-xs group-hover:scale-110 transition-transform">
+                                                <Sparkles size={17} />
                                             </div>
-                                            <p className="font-bold text-xs text-purple-900 leading-tight">Buat Soal AI</p>
-                                            <p className="text-[10px] text-purple-700/80 mt-0.5">Wizard Otomatis</p>
+                                            <p className="font-bold text-xs text-purple-950 leading-tight">e-Quest AI Studio</p>
+                                            <p className="text-[10px] text-purple-700/80 mt-0.5">Generator Soal TKA</p>
                                         </button>
 
                                         <button
@@ -6952,18 +7161,10 @@ Aturan Penting:
                                         <p className="text-slate-500 font-medium text-xs">Pilih mata pelajaran untuk menyusun stimulus TKA, soal, dan kisi-kisi asesmen.</p>
                                     </div>
                                     <button
-                                        onClick={() => {
-                                            setAiParams(prev => ({
-                                                ...prev,
-                                                semester: activeSemester,
-                                                academicYear: activeAcademicYear
-                                            }));
-                                            setAiStep(1);
-                                            setAiWizardOpen(true);
-                                        }}
+                                        onClick={() => openAiStudioModal()}
                                         className="w-full sm:w-auto bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 hover:opacity-95 text-white px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex gap-2 items-center justify-center shadow-md hover:shadow-lg transition-all shrink-0 cursor-pointer active:scale-95"
                                     >
-                                        <Sparkles size={17} /> e-Quest AI Studio TKA
+                                        <Sparkles size={17} className="text-amber-300" /> e-Quest AI Studio TKA
                                     </button>
                                 </div>
 
@@ -7135,6 +7336,13 @@ Aturan Penting:
                                             <Plus size={15} /> Tambah Stimulus
                                         </button>
                                         <button
+                                            type="button"
+                                            onClick={() => openAiStudioModal(selectedSubjectForQuestions, questionSemesterFilter)}
+                                            className="w-full sm:w-auto bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 hover:opacity-95 text-white px-4 py-2.5 rounded-xl font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-indigo-600/20 transition-all cursor-pointer active:scale-95"
+                                        >
+                                            <Sparkles size={15} className="text-amber-300" /> e-Quest AI Studio TKA
+                                        </button>
+                                        <button
                                             onClick={() => openModal('question', { subjectId: selectedSubjectForQuestions.id, semester: normalizeSemesterValue(questionSemesterFilter, activeSemester) })}
                                             className="w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95"
                                         >
@@ -7211,10 +7419,30 @@ Aturan Penting:
                                         </div>
 
                                         {getMyQuestions().filter(q => q.subjectId === selectedSubjectForQuestions.id && normalizeSemesterValue(q.semester, 'Ganjil') === normalizeSemesterValue(questionSemesterFilter, activeSemester)).length === 0 ? (
-                                            <div className="text-center py-16 bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200">
-                                                <FileText size={48} className="mx-auto text-slate-300 mb-3" />
-                                                <p className="text-lg font-bold text-slate-600">Belum Ada Soal pada {formatSemesterLabel(questionSemesterFilter)}</p>
-                                                <p className="text-xs font-medium text-slate-400 mt-1">Bank Soal semester ganjil dan genap dipisahkan secara mandiri. Klik "+ Soal Manual", "Import Berkas", atau "AI Studio" untuk mengisi semester ini.</p>
+                                            <div className="text-center py-14 px-4 bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 space-y-4">
+                                                <div>
+                                                    <FileText size={48} className="mx-auto text-slate-300 mb-3" />
+                                                    <p className="text-lg font-bold text-slate-700">Belum Ada Soal pada {formatSemesterLabel(questionSemesterFilter)}</p>
+                                                    <p className="text-xs font-medium text-slate-500 mt-1 max-w-lg mx-auto">
+                                                        Bank Soal semester ganjil dan genap dipisahkan secara mandiri. Susun otomatis berbasis CP & TP melalui <strong>e-Quest AI Studio TKA</strong> atau tambahkan soal manual.
+                                                    </p>
+                                                </div>
+                                                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openAiStudioModal(selectedSubjectForQuestions, questionSemesterFilter)}
+                                                        className="bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 hover:opacity-95 text-white px-5 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-md shadow-indigo-600/20 cursor-pointer active:scale-95 transition-all"
+                                                    >
+                                                        <Sparkles size={16} className="text-amber-300" /> Buat Otomatis di e-Quest AI Studio TKA
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openModal('question', { subjectId: selectedSubjectForQuestions.id, semester: normalizeSemesterValue(questionSemesterFilter, activeSemester) })}
+                                                        className="bg-white border border-slate-300 hover:border-indigo-400 text-slate-700 hover:text-indigo-700 px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1.5 shadow-2xs cursor-pointer transition-all"
+                                                    >
+                                                        <Plus size={15} /> Tambah Soal Manual
+                                                    </button>
+                                                </div>
                                             </div>
                                         ) : (
                                             <div className="grid grid-cols-1 gap-4 sm:gap-5">
@@ -7385,7 +7613,7 @@ Aturan Penting:
                                                     Koleksi Stimulus Soal
                                                 </h4>
                                                 <p className="text-xs text-amber-700 mt-0.5">
-                                                    Stimulus berupa wacana teks, tabel data hasil percobaan, atau gambar/infografis dapat ditautkan ke satu atau beberapa butir soal sekaligus.
+                                                    1 stimulus dapat ditautkan maksimal untuk <strong>3 butir soal</strong>. Panjang teks wacana maksimal <strong>150 karakter (SD)</strong> dan <strong>200 karakter (SMP)</strong>.
                                                 </p>
                                             </div>
                                             <button
@@ -7427,8 +7655,8 @@ Aturan Penting:
                                                                                 stim.type === 'combined' ? '📑 Gabungan' :
                                                                                     '📝 Teks / Wacana'}
                                                                     </span>
-                                                                    <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full border border-indigo-100">
-                                                                        {linkedCount} Soal Memakai Ini
+                                                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${linkedCount >= 3 ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-indigo-50 text-indigo-700 border-indigo-100'}`}>
+                                                                        {linkedCount}/3 Soal Terhubung
                                                                     </span>
                                                                 </div>
                                                                 <h4 className="font-bold text-slate-800 text-base mb-1">{stim.title}</h4>
@@ -8747,7 +8975,7 @@ Aturan Penting:
                                             </div>
                                         </div>
                                     </div>
-                                    <div className="space-y-4 pt-4"><label className="block text-[10px] font-bold text-indigo-500 uppercase tracking-wider border-b border-slate-200 pb-1">Pengaturan Ujian</label><div><label className="block text-xs font-semibold text-slate-600 mb-1.5">Jumlah Opsi Pilihan Ganda</label><select name="optionCount" defaultValue={currentSchool.optionCount || 5} className="w-full p-3.5 border border-slate-200 focus:border-indigo-400 rounded-xl bg-slate-50 font-medium text-slate-600 outline-none text-sm"><option value="4">4 Opsi (A, B, C, D)</option><option value="5">5 Opsi (A, B, C, D, E)</option></select></div><p className="text-[10px] text-slate-500 font-medium mt-1">Menentukan jumlah opsi jawaban maksimal pada pembuatan soal.</p></div>
+                                    <div className="space-y-4 pt-4"><label className="block text-[10px] font-bold text-indigo-500 uppercase tracking-wider border-b border-slate-200 pb-1">Pengaturan Ujian</label><div><label className="block text-xs font-semibold text-slate-600 mb-1.5">Jumlah Opsi Default Pilihan Ganda</label><select name="optionCount" defaultValue={currentSchool.optionCount || 4} className="w-full p-3.5 border border-slate-200 focus:border-indigo-400 rounded-xl bg-slate-50 font-medium text-slate-600 outline-none text-sm"><option value="2">2 Opsi (A, B)</option><option value="3">3 Opsi (A, B, C)</option><option value="4">4 Opsi (A, B, C, D)</option><option value="5">5 Opsi (A, B, C, D, E)</option></select></div><p className="text-[10px] text-slate-500 font-medium mt-1">Menentukan jumlah opsi jawaban default pada pembuatan soal manual maupun e-Quest AI Studio TKA.</p></div>
                                     <div className="space-y-4 pt-4 border-t border-slate-100">
                                         <div className="flex justify-between items-center border-b border-slate-100 pb-1">
                                             <label className="block text-[10px] font-bold text-fuchsia-500 uppercase tracking-wider">Integrasi AI Generator (Gemini)</label>
@@ -8927,6 +9155,27 @@ Aturan Penting:
 
                             {/* Grid Semua Menu Lengkap */}
                             <div className="space-y-4 flex-1">
+                                {/* Kartu Unggulan Paling Atas: e-Quest AI Studio TKA */}
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setMobileAdminDrawerOpen(false);
+                                        openAiStudioModal();
+                                    }}
+                                    className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 text-white shadow-md shadow-indigo-600/20 flex items-center justify-between cursor-pointer active:scale-98 transition-transform text-left"
+                                >
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-10 h-10 rounded-xl bg-white/20 border border-white/25 flex items-center justify-center shrink-0">
+                                            <Sparkles size={20} className="text-amber-300" />
+                                        </div>
+                                        <div>
+                                            <p className="font-extrabold text-xs sm:text-sm leading-tight">e-Quest AI Studio TKA</p>
+                                            <p className="text-[10px] text-indigo-100 font-medium mt-0.5">Generator Soal, Stimulus, Kisi-kisi & Kartu Soal</p>
+                                        </div>
+                                    </div>
+                                    <ChevronRight size={18} className="shrink-0" />
+                                </button>
+
                                 <div>
                                     <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 px-1">Menu Utama</p>
                                     <div className="grid grid-cols-2 gap-2.5">
@@ -9060,14 +9309,8 @@ Aturan Penting:
                                 <div className="pt-3 border-t border-slate-100 space-y-2">
                                     <button
                                         onClick={() => {
-                                            setAiParams(prev => ({
-                                                ...prev,
-                                                semester: activeSemester,
-                                                academicYear: activeAcademicYear
-                                            }));
-                                            setAiStep(1);
-                                            setAiWizardOpen(true);
                                             setMobileAdminDrawerOpen(false);
+                                            openAiStudioModal();
                                         }}
                                         className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 text-white font-bold text-xs shadow-md shadow-indigo-600/20 flex items-center justify-between cursor-pointer"
                                     >
@@ -9886,18 +10129,24 @@ Aturan Penting:
                                             {questionUseStimulus && (
                                                 <div className="mt-3.5 pt-3 border-t border-indigo-100 space-y-3">
                                                     <div>
-                                                        <label className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 block mb-1.5">Pilih Stimulus yang Ingin Ditautkan</label>
+                                                        <div className="flex items-center justify-between mb-1.5">
+                                                            <label className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">Pilih Stimulus yang Ingin Ditautkan</label>
+                                                            <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">Maks. 3 soal / stimulus</span>
+                                                        </div>
                                                         <select
                                                             value={questionStimulusId}
                                                             onChange={(e) => setQuestionStimulusId(e.target.value)}
                                                             className="w-full p-2.5 border border-indigo-200 rounded-xl bg-white font-semibold text-sm outline-none focus:border-indigo-500 text-slate-700 cursor-pointer shadow-2xs"
                                                         >
                                                             <option value="">-- Pilih Stimulus --</option>
-                                                            {getMyStimuli().map(stim => (
-                                                                <option key={stim.id} value={stim.id}>
-                                                                    [{stim.type === 'text' ? 'Teks' : stim.type === 'table' ? 'Tabel' : stim.type === 'image' ? 'Gambar' : 'Gabungan'}] {stim.title}
-                                                                </option>
-                                                            ))}
+                                                            {getMyStimuli().map(stim => {
+                                                                const usedCnt = getMyQuestions().filter(q => q.stimulusId === stim.id && (!editingItem?.id || q.id !== editingItem.id)).length;
+                                                                return (
+                                                                    <option key={stim.id} value={stim.id} disabled={usedCnt >= 3}>
+                                                                        [{stim.type === 'text' ? 'Teks' : stim.type === 'table' ? 'Tabel' : stim.type === 'image' ? 'Gambar' : 'Gabungan'}] {stim.title} ({usedCnt}/3 soal{usedCnt >= 3 ? ' - Penuh' : ''})
+                                                                    </option>
+                                                                );
+                                                            })}
                                                         </select>
                                                     </div>
 
@@ -9969,12 +10218,49 @@ Aturan Penting:
                                                 )}
                                             </div>
 
+                                            {(questionFormType === 'single' || questionFormType === 'multiple') && (
+                                                <div className="mb-4 p-3 bg-white rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                                    <span className="text-[11px] font-bold text-slate-700">Jumlah Opsi Jawaban Pilihan Ganda:</span>
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {[
+                                                            { val: 2, label: '2 (A,B)' },
+                                                            { val: 3, label: '3 (A,B,C)' },
+                                                            { val: 4, label: '4 (A,B,C,D)' },
+                                                            { val: 5, label: '5 (A,B,C,D,E)' }
+                                                        ].map(optBtn => {
+                                                            const active = Number(questionOptionCount) === optBtn.val;
+                                                            return (
+                                                                <button
+                                                                    key={optBtn.val}
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setQuestionOptionCount(optBtn.val);
+                                                                        if (Number(questionSingleKey) >= optBtn.val) setQuestionSingleKey(0);
+                                                                        setQuestionMultiKeys(prev => {
+                                                                            const filtered = prev.filter(k => Number(k) < optBtn.val);
+                                                                            return filtered.length > 0 ? filtered : ['0'];
+                                                                        });
+                                                                    }}
+                                                                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer ${
+                                                                        active
+                                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300'
+                                                                    }`}
+                                                                >
+                                                                    {optBtn.label}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            )}
+
                                             {questionFormType === 'single' && (
                                                 <div className="space-y-3">
                                                     <p className="text-xs text-slate-500 font-medium mb-2">
                                                         Isi pilihan jawaban lalu <strong>klik tanda centang</strong> pada satu pilihan yang merupakan Kunci Jawaban benar.
                                                     </p>
-                                                    {Array.from({ length: Number(currentActiveSchool.optionCount) || 5 }).map((_, i) => {
+                                                    {Array.from({ length: Math.min(5, Math.max(2, Number(questionOptionCount) || 4)) }).map((_, i) => {
                                                         const letter = String.fromCharCode(65 + i);
                                                         const isSelected = Number(questionSingleKey) === i;
                                                         return (
@@ -10015,7 +10301,7 @@ Aturan Penting:
                                                     <p className="text-xs text-slate-500 font-medium mb-2">
                                                         Isi pilihan jawaban lalu <strong>beri tanda centang</strong> pada semua pilihan yang bernilai BENAR (bisa lebih dari satu).
                                                     </p>
-                                                    {Array.from({ length: Number(currentActiveSchool.optionCount) || 5 }).map((_, i) => {
+                                                    {Array.from({ length: Math.min(5, Math.max(2, Number(questionOptionCount) || 4)) }).map((_, i) => {
                                                         const letter = String.fromCharCode(65 + i);
                                                         const keyStr = String(i);
                                                         const isChecked = questionMultiKeys.includes(keyStr);
@@ -10362,18 +10648,34 @@ Aturan Penting:
                                         )}
 
                                         {/* Isi Teks / Wacana Stimulus */}
-                                        <div>
-                                            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 ml-1 block">
-                                                {stimulusType === 'table' ? 'Pengantar / Deskripsi Tabel' : stimulusType === 'image' ? 'Keterangan Gambar / Narasi' : 'Isi Teks / Wacana Stimulus'}
-                                            </label>
-                                            <textarea
-                                                name="content"
-                                                defaultValue={editingItem?.content || ''}
-                                                rows={4}
-                                                placeholder={stimulusType === 'table' ? "Tuliskan pengantar atau deskripsi pengamatan tabel di sini..." : "Ketik naskah bacaan, wacana sains, kutipan literasi secara lengkap di sini..."}
-                                                className="w-full p-3.5 border border-slate-200 rounded-xl bg-slate-50 font-medium text-sm outline-none focus:border-indigo-400 focus:bg-white text-slate-800 leading-relaxed transition-colors"
-                                            />
-                                        </div>
+                                        {(() => {
+                                            const activeStimJenjang = detectJenjangFromContext(selectedSubjectForQuestions, currentActiveSchool);
+                                            const maxWacanaLen = getStimulusMaxChars(activeStimJenjang);
+                                            const enforceLen = stimulusType === 'text' || stimulusType === 'combined';
+                                            return (
+                                                <div>
+                                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 ml-1">
+                                                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                                            {stimulusType === 'table' ? 'Pengantar / Deskripsi Tabel' : stimulusType === 'image' ? 'Keterangan Gambar / Narasi' : `Isi Teks / Wacana Stimulus (${activeStimJenjang})`}
+                                                        </label>
+                                                        {enforceLen && (
+                                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${stimulusContentDraft.length <= maxWacanaLen ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
+                                                                {stimulusContentDraft.length}/{maxWacanaLen} karakter (Maks. {activeStimJenjang}: {maxWacanaLen})
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <textarea
+                                                        name="content"
+                                                        value={stimulusContentDraft}
+                                                        maxLength={enforceLen ? maxWacanaLen : undefined}
+                                                        onChange={(e) => setStimulusContentDraft(enforceLen ? e.target.value.slice(0, maxWacanaLen) : e.target.value)}
+                                                        rows={3}
+                                                        placeholder={stimulusType === 'table' ? "Tuliskan pengantar singkat tabel di sini..." : `Ketik wacana padat & ringkas (maksimal ${maxWacanaLen} karakter untuk jenjang ${activeStimJenjang}, 1 stimulus maks. untuk 3 soal)...`}
+                                                        className="w-full p-3.5 border border-slate-200 rounded-xl bg-slate-50 font-medium text-sm outline-none focus:border-indigo-400 focus:bg-white text-slate-800 leading-relaxed transition-colors"
+                                                    />
+                                                </div>
+                                            );
+                                        })()}
 
                                         {/* Sumber / Sitasi */}
                                         <div>

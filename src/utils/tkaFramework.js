@@ -91,17 +91,54 @@ export const getTkaFrameworkInfo = (jenjang = 'SD', subjectName = '') => {
     };
 };
 
+export const getStimulusMaxChars = (jenjang = 'SD') => (jenjang === 'SMP' ? 200 : 150);
+
+export const clampStimulusWacanaLength = (text = '', jenjang = 'SD', stimulusType = 'text') => {
+    const raw = String(text || '').trim();
+    if (!raw) return '';
+    if (String(stimulusType || 'text').toLowerCase() === 'table') return raw;
+
+    const maxChars = getStimulusMaxChars(jenjang);
+    const compact = raw.replace(/\s+/g, ' ').trim();
+    if (compact.length <= maxChars) return compact;
+
+    const slice = compact.slice(0, maxChars);
+    // Utamakan potong di akhir kalimat utuh jika masih proporsional
+    const lastSentenceEnd = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+    if (lastSentenceEnd >= Math.floor(maxChars * 0.55)) {
+        return slice.slice(0, lastSentenceEnd + 1).trim();
+    }
+    if (slice.endsWith('.') || slice.endsWith('!') || slice.endsWith('?')) {
+        return slice.trim();
+    }
+    // Jika satu kalimat terlalu panjang, potong rapi di batas kata sebelum batas maksimum lalu beri titik
+    const cutLimit = compact.slice(0, maxChars - 1);
+    const lastSpace = cutLimit.lastIndexOf(' ');
+    const safeWords = (lastSpace > Math.floor(maxChars * 0.5) ? cutLimit.slice(0, lastSpace) : cutLimit)
+        .replace(/[,;:\-\s]+$/, '')
+        .trim();
+    return `${safeWords}.`;
+};
+
 export const buildTkaSystemInstruction = ({ jenjang = 'SD', subjectName = '', classLabel = '' }) => {
     const domain = detectTkaDomain(subjectName);
     const level = jenjang === 'SMP' ? 'SMP' : 'SD';
+    const maxStimChars = getStimulusMaxChars(level);
+    const targetIdealRange = level === 'SMP' ? '110–185 karakter (WAJIB DI BAWAH 200 karakter)' : '85–135 karakter (WAJIB DI BAWAH 150 karakter)';
+
+    const sharedStimulusConstraint = `
+KETENTUAN BAKU STIMULUS WACANA E-QUEST TKA (${level}):
+- BATAS KUOTA SOAL PER STIMULUS: 1 (satu) stimulus MAKSIMAL hanya boleh digunakan untuk 3 (tiga) butir soal (boleh 1, 2, atau maksimal 3 soal untuk 1 judul/isi stimulus yang sama). DILARANG menggunakan 1 stimulus yang sama untuk lebih dari 3 soal! Jika jumlah soal lebih dari 3, WAJIB buat beberapa stimulus berbeda.
+- BATAS PANJANG TEKS WACANA STIMULUS (stimulusType = "text"): Panjang "stimulusContent" untuk jenjang ${level} MAKSIMAL ${maxStimChars} karakter (termasuk spasi dan tanda baca), dan SANGAT DIUTAMAKAN berada di kisaran ${targetIdealRange}. Buat wacana yang ringkas, padat, utuh, dan langsung ke inti konteks tanpa kalimat bertele-tele.`;
 
     if (domain === 'matematika' && level === 'SD') {
         return `STANDAR KOMPETENSI KHUSUS TKA MATEMATIKA JENJANG SD (${classLabel || 'SD'}):
 - Pengetahuan matematika WAJIB diukur melalui:
   1) Permasalahan dalam konteks matematika, DAN
   2) Permasalahan dalam konteks keseharian yang meliputi kejadian atau situasi nyata di lingkup PERSONAL, KELUARGA, atau LINGKUNGAN SEKITAR (sekolah, pasar, taman, kegiatan sehari-hari anak).
-- Sertakan stimulus cerita kontekstual atau tabel data sederhana pada sebagian soal (isi field "stimulusTitle", "stimulusType", dan "stimulusContent") agar benar-benar mencerminkan soal TKA SD yang autentik.
-- Isi field "tkaCompetency" pada setiap soal dengan konteks & levelnya (contoh: "Konteks Personal - Aplikasi", "Konteks Keluarga - Penalaran", "Konteks Lingkungan Sekitar - Pemahaman", atau "Konteks Matematika").`;
+- Sertakan stimulus cerita kontekstual singkat atau tabel data sederhana pada sebagian soal (isi field "stimulusTitle", "stimulusType", dan "stimulusContent") agar mencerminkan soal TKA SD yang autentik.
+- Isi field "tkaCompetency" pada setiap soal dengan konteks & levelnya (contoh: "Konteks Personal - Aplikasi", "Konteks Keluarga - Penalaran", "Konteks Lingkungan Sekitar - Pemahaman", atau "Konteks Matematika").
+${sharedStimulusConstraint}`;
     }
 
     if (domain === 'matematika' && level === 'SMP') {
@@ -126,8 +163,9 @@ Setiap butir soal WAJIB memetakan Level Kognitif dan Proses Berpikir resmi TKA M
    - Menyimpulkan: Menarik kesimpulan yang valid dari informasi, data, atau bukti yang diberikan menggunakan konsep, fakta, prinsip, dan prosedur matematika dalam cakupan sub-elemen.
    - Melakukan generalisasi: Menyusun pernyataan matematis yang menggambarkan hubungan yang lebih umum terkait konsep, fakta, prinsip, dan prosedur dalam cakupan sub-elemen.
 
-- Sertakan stimulus berupa tabel data atau konteks permasalahan pada soal yang relevan ("stimulusTitle", "stimulusType": "text"|"table", "stimulusContent").
-- Isi field "tkaCompetency" dengan format "Level X - [Proses Berpikir]" (contoh: "Level 2 Aplikasi - Memodelkan" atau "Level 3 Penalaran - Memecahkan masalah").`;
+- Sertakan stimulus berupa tabel data atau wacana konteks singkat pada soal yang relevan ("stimulusTitle", "stimulusType": "text"|"table", "stimulusContent").
+- Isi field "tkaCompetency" dengan format "Level X - [Proses Berpikir]" (contoh: "Level 2 Aplikasi - Memodelkan" atau "Level 3 Penalaran - Memecahkan masalah").
+${sharedStimulusConstraint}`;
     }
 
     if (domain === 'bahasa_indonesia') {
@@ -145,12 +183,14 @@ Kelima aspek tersebut dikelompokkan ke dalam TIGA KOMPETENSI UTAMA TKA:
 - Evaluasi dan Apresiasi [Setara HOTS]: Kemampuan membuat penilaian terhadap ide, menanggapi teks secara emosional dan estetis dengan mempertimbangkan dampaknya terhadap perasaan, imajinasi, serta penggunaan bahasa oleh penulis.
 
 ATURAN WAJIB BAHASA INDONESIA TKA:
-- Setiap soal (atau kelompok 2–3 soal) WAJIB dilengkapi wacana/teks bacaan utuh dan bermutu sesuai tingkat baca jenjang ${level} pada field "stimulusTitle", "stimulusType": "text", dan "stimulusContent" (minimal 1–3 paragraf yang kaya informasi/narasi, beberapa soal boleh berbagi "stimulusTitle" & "stimulusContent" yang sama).
-- Isi field "tkaCompetency" dengan format "[Kompetensi] - [Aspek Membaca]" (contoh: "Pemahaman Inferensial - Menyimpulkan informasi tersirat" atau "Evaluasi dan Apresiasi - Menilai fakta atau opini").`;
+- Setiap kelompok 1–3 soal WAJIB dilengkapi kutipan teks/wacana padat bermutu sesuai tingkat baca jenjang ${level} pada field "stimulusTitle", "stimulusType": "text", dan "stimulusContent".
+- Isi field "tkaCompetency" dengan format "[Kompetensi] - [Aspek Membaca]" (contoh: "Pemahaman Inferensial - Menyimpulkan informasi tersirat" atau "Evaluasi dan Apresiasi - Menilai fakta atau opini").
+${sharedStimulusConstraint}`;
     }
 
     return `STANDAR ASESMEN TERSTANDAR TKA JENJANG ${level} (${subjectName || 'Mata Pelajaran'}):
 - Susun soal berstandar Tes Kemampuan Akademik (TKA) sesuai tingkat perkembangan kognitif jenjang ${level}.
-- Gunakan konteks situasi nyata/ilmiah/keseharian dan sertakan stimulus teks atau tabel data ("stimulusTitle", "stimulusType": "text"|"table", "stimulusContent") bila mendukung penalaran siswa.
-- Petakan secara proporsional pada Level 1 Pemahaman (LOTS), Level 2 Aplikasi (MOTS), dan Level 3 Penalaran/Evaluasi (HOTS), serta isi field "tkaCompetency" sesuai kompetensi yang diukur.`;
+- Gunakan konteks situasi nyata/ilmiah/keseharian dan sertakan stimulus teks ringkas atau tabel data ("stimulusTitle", "stimulusType": "text"|"table", "stimulusContent") bila mendukung penalaran siswa.
+- Petakan secara proporsional pada Level 1 Pemahaman (LOTS), Level 2 Aplikasi (MOTS), dan Level 3 Penalaran/Evaluasi (HOTS), serta isi field "tkaCompetency" sesuai kompetensi yang diukur.
+${sharedStimulusConstraint}`;
 };

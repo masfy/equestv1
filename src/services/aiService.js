@@ -98,10 +98,76 @@ export const extractWordDocumentText = async (file) => {
     throw new Error('Tidak dapat membaca isi file Word ini. Pastikan file berformat .docx (Word modern) atau simpan sebagai PDF terlebih dahulu.');
 };
 
-export const normalizeExtractedQuestions = (parsedArray) => {
+export const enforceExactOptionCount = (questionObj, targetOptionCount = null) => {
+    const q = { ...questionObj };
+    const n = Number(targetOptionCount);
+    if (!n || n < 2 || n > 5 || (q.type !== 'single' && q.type !== 'multiple')) {
+        return q;
+    }
+
+    let rawOpts = Array.isArray(q.options) ? q.options.map(o => String(o ?? '').trim()).filter(Boolean) : [];
+    while (rawOpts.length < n) {
+        const nextLetter = String.fromCharCode(65 + rawOpts.length);
+        rawOpts.push(`Pilihan ${nextLetter}`);
+    }
+
+    if (q.type === 'single') {
+        let corrIdx = parseInt(q.correct, 10);
+        if (isNaN(corrIdx) || corrIdx < 0 || corrIdx >= rawOpts.length) corrIdx = 0;
+
+        if (rawOpts.length > n) {
+            if (corrIdx >= n) {
+                // Pindahkan opsi kunci jawaban ke slot terakhir agar kunci tetap valid saat dipangkas ke n opsi
+                const correctText = rawOpts[corrIdx];
+                const trimmed = rawOpts.slice(0, n - 1);
+                trimmed.push(correctText);
+                rawOpts = trimmed;
+                corrIdx = n - 1;
+            } else {
+                rawOpts = rawOpts.slice(0, n);
+            }
+        }
+        q.options = rawOpts;
+        q.correct = String(corrIdx);
+    } else if (q.type === 'multiple') {
+        let corrIndices = String(q.correct || '0')
+            .split(',')
+            .map(x => parseInt(x.trim(), 10))
+            .filter(x => !isNaN(x) && x >= 0 && x < rawOpts.length);
+        if (corrIndices.length === 0) corrIndices = [0];
+
+        if (rawOpts.length > n) {
+            const correctSet = new Set(corrIndices);
+            const selectedIndices = [];
+            // Prioritaskan indeks jawaban benar terlebih dahulu (maks n), lalu lengkapi dengan pengecoh
+            corrIndices.forEach(idx => {
+                if (selectedIndices.length < n && !selectedIndices.includes(idx)) {
+                    selectedIndices.push(idx);
+                }
+            });
+            for (let i = 0; i < rawOpts.length && selectedIndices.length < n; i++) {
+                if (!selectedIndices.includes(i)) selectedIndices.push(i);
+            }
+            selectedIndices.sort((a, b) => a - b);
+            const newOpts = selectedIndices.map(origIdx => rawOpts[origIdx]);
+            const newCorr = selectedIndices
+                .map((origIdx, newIdx) => (correctSet.has(origIdx) ? String(newIdx) : null))
+                .filter(Boolean);
+            rawOpts = newOpts;
+            corrIndices = newCorr.length > 0 ? newCorr.map(Number) : [0];
+        }
+        q.options = rawOpts;
+        q.correct = Array.from(new Set(corrIndices)).sort((a, b) => a - b).map(String).join(',');
+    }
+
+    return q;
+};
+
+export const normalizeExtractedQuestions = (parsedArray, optionsConfig = {}) => {
     if (!Array.isArray(parsedArray)) {
         throw new Error('Format hasil AI bukan berupa daftar soal yang valid.');
     }
+    const targetOptionCount = optionsConfig?.targetOptionCount ? Number(optionsConfig.targetOptionCount) : null;
     return parsedArray
         .filter(m => m && typeof m === 'object')
         .map((m) => {
@@ -164,7 +230,7 @@ export const normalizeExtractedQuestions = (parsedArray) => {
             const rawDif = String(m.difficulty || m.kesulitan || m.level || 'MOTS').toUpperCase();
             const dif = rawDif.includes('HOTS') ? 'HOTS' : rawDif.includes('LOTS') ? 'LOTS' : 'MOTS';
 
-            return {
+            const built = {
                 type: t,
                 options: opts,
                 correct: corrAns,
@@ -181,6 +247,7 @@ export const normalizeExtractedQuestions = (parsedArray) => {
                 stimulusType: String(m.stimulusType || m.tipeStimulus || 'text').toLowerCase().trim(),
                 stimulusContent: String(m.stimulusContent || m.isiStimulus || m.wacana || '').trim()
             };
+            return targetOptionCount ? enforceExactOptionCount(built, targetOptionCount) : built;
         })
         .filter(q => q.text.length > 0);
 };
