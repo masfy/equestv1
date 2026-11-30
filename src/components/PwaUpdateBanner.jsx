@@ -4,6 +4,20 @@ import { RefreshCw, Sparkles, X } from 'lucide-react';
 
 export default function PwaUpdateBanner() {
     const [isUpdating, setIsUpdating] = useState(false);
+    const [isExamMode, setIsExamMode] = useState(() =>
+        typeof document !== 'undefined' && document.body?.dataset?.examActive === 'true'
+    );
+
+    useEffect(() => {
+        if (typeof document === 'undefined' || !document.body) return undefined;
+        const syncExamState = () => {
+            setIsExamMode(document.body.dataset.examActive === 'true');
+        };
+        syncExamState();
+        const observer = new MutationObserver(syncExamState);
+        observer.observe(document.body, { attributes: true, attributeFilter: ['data-exam-active'] });
+        return () => observer.disconnect();
+    }, []);
 
     const {
         needRefresh: [needRefresh, setNeedRefresh],
@@ -46,6 +60,7 @@ export default function PwaUpdateBanner() {
         if (!('serviceWorker' in navigator)) return undefined;
         let refreshing = false;
         const onControllerChange = () => {
+            if (document.body?.dataset?.examActive === 'true') return;
             if (refreshing) return;
             refreshing = true;
             window.location.reload();
@@ -68,7 +83,7 @@ export default function PwaUpdateBanner() {
         }
     };
 
-    if (!needRefresh) return null;
+    if (!needRefresh || isExamMode) return null;
 
     return (
         <div className="fixed top-4 inset-x-0 z-[99999] flex justify-center px-4 pointer-events-none animate-fade-in">
