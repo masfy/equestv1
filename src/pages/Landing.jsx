@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useEffect, useState, useRef } from 'react';
+import { motion, AnimatePresence, useMotionValue, useSpring, useTransform, useMotionTemplate } from 'framer-motion';
 import {
   Brain, ShieldCheck, Sparkles, LayoutDashboard, Zap,
   Target, BookOpen, MonitorPlay, ChevronRight, ArrowRight,
@@ -185,10 +185,151 @@ const catchyHeadlines = [
   "Smarter Exams. Smarter Evaluation. Smarter Education."
 ];
 
+const previewQuizOptions = [
+  {
+    id: 0,
+    letter: 'A',
+    text: 'Hormon auksin bekerja optimal memanjangkan sel di kondisi gelap',
+    isCorrect: true
+  },
+  {
+    id: 1,
+    letter: 'B',
+    text: 'Cahaya matahari diperlukan untuk pembentukan klorofil daun',
+    isCorrect: true
+  },
+  {
+    id: 2,
+    letter: 'C',
+    text: 'Intensitas cahaya terang mempercepat peristiwa etiolasi batang',
+    isCorrect: false
+  },
+  {
+    id: 3,
+    letter: 'D',
+    text: 'Cahaya tidak berpengaruh terhadap kualitas warna daun kecambah',
+    isCorrect: false
+  }
+];
+
 export default function Landing({ onEnterApp }) {
   const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [wordIndex, setWordIndex] = useState(0);
+
+  // State Interaktif Pratinjau Ujian di Bawah Hero
+  const [selectedPreviewOpts, setSelectedPreviewOpts] = useState([0, 1]);
+  const [previewSeconds, setPreviewSeconds] = useState(58 * 60 + 24); // 00:58:24
+  const [isNearPreview, setIsNearPreview] = useState(false);
+
+  const previewCardRef = useRef(null);
+  const tiltXRaw = useMotionValue(0);
+  const tiltYRaw = useMotionValue(0);
+  const glowXRaw = useMotionValue(50);
+  const glowYRaw = useMotionValue(50);
+  const proximityRaw = useMotionValue(0);
+
+  const smoothTiltX = useSpring(tiltXRaw, { stiffness: 170, damping: 22, mass: 0.6 });
+  const smoothTiltY = useSpring(tiltYRaw, { stiffness: 170, damping: 22, mass: 0.6 });
+  const smoothGlowX = useSpring(glowXRaw, { stiffness: 200, damping: 26 });
+  const smoothGlowY = useSpring(glowYRaw, { stiffness: 200, damping: 26 });
+  const smoothProximity = useSpring(proximityRaw, { stiffness: 140, damping: 20 });
+
+  const cardScale = useTransform(smoothProximity, [0, 1], [1, 1.016]);
+  const auraOpacity = useTransform(smoothProximity, [0, 1], [0.55, 1]);
+  const auraScale = useTransform(smoothProximity, [0, 1], [0.98, 1.04]);
+  const badgeTopX = useTransform(smoothTiltY, [-7, 7], [-14, 14]);
+  const badgeTopY = useTransform(smoothTiltX, [-7, 7], [12, -12]);
+  const badgeBottomX = useTransform(smoothTiltY, [-7, 7], [14, -14]);
+  const badgeBottomY = useTransform(smoothTiltX, [-7, 7], [-12, 12]);
+
+  const spotlightBg = useMotionTemplate`radial-gradient(560px circle at ${smoothGlowX}% ${smoothGlowY}%, rgba(99, 102, 241, 0.13), rgba(168, 85, 247, 0.06) 42%, transparent 75%)`;
+  const borderGlowBg = useMotionTemplate`radial-gradient(420px circle at ${smoothGlowX}% ${smoothGlowY}%, rgba(99, 102, 241, 0.55), rgba(217, 70, 239, 0.35) 45%, rgba(226, 232, 240, 0.8) 80%)`;
+
+  // Sensor Kedekatan Mouse (aktif saat mouse mendekati radius ~260px dari kartu pratinjau)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const finePointer = window.matchMedia && window.matchMedia('(pointer: fine)').matches;
+    if (!finePointer) return;
+
+    let rafId = null;
+    const PROXIMITY_THRESHOLD = 260;
+
+    const handleGlobalMouseMove = (e) => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        const el = previewCardRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom < -320 || rect.top > window.innerHeight + 320) {
+          proximityRaw.set(0);
+          tiltXRaw.set(0);
+          tiltYRaw.set(0);
+          setIsNearPreview((prev) => (prev ? false : prev));
+          return;
+        }
+
+        const dx = Math.max(rect.left - e.clientX, 0, e.clientX - rect.right);
+        const dy = Math.max(rect.top - e.clientY, 0, e.clientY - rect.bottom);
+        const dist = Math.hypot(dx, dy);
+
+        if (dist < PROXIMITY_THRESHOLD) {
+          const factor = 1 - dist / PROXIMITY_THRESHOLD; // 0..1 semakin dekat semakin kuat
+          const centerX = rect.left + rect.width / 2;
+          const centerY = rect.top + rect.height / 2;
+          const normX = Math.max(-1.25, Math.min(1.25, (e.clientX - centerX) / (rect.width / 2)));
+          const normY = Math.max(-1.25, Math.min(1.25, (e.clientY - centerY) / (rect.height / 2)));
+
+          tiltXRaw.set(-normY * 5.5 * factor);
+          tiltYRaw.set(normX * 6.5 * factor);
+          glowXRaw.set(Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100)));
+          glowYRaw.set(Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100)));
+          proximityRaw.set(factor);
+          setIsNearPreview((prev) => (prev ? prev : factor > 0.15));
+        } else {
+          tiltXRaw.set(0);
+          tiltYRaw.set(0);
+          proximityRaw.set(0);
+          setIsNearPreview((prev) => (prev ? false : prev));
+        }
+      });
+    };
+
+    const handleMouseLeaveWindow = () => {
+      tiltXRaw.set(0);
+      tiltYRaw.set(0);
+      proximityRaw.set(0);
+      setIsNearPreview(false);
+    };
+
+    window.addEventListener('mousemove', handleGlobalMouseMove, { passive: true });
+    document.addEventListener('mouseleave', handleMouseLeaveWindow);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('mousemove', handleGlobalMouseMove);
+      document.removeEventListener('mouseleave', handleMouseLeaveWindow);
+    };
+  }, [tiltXRaw, tiltYRaw, glowXRaw, glowYRaw, proximityRaw]);
+
+  // Timer Hitung Mundur Live pada Kartu Pratinjau
+  useEffect(() => {
+    const countdown = setInterval(() => {
+      setPreviewSeconds((prev) => (prev > 45 * 60 ? prev - 1 : 58 * 60 + 24));
+    }, 1000);
+    return () => clearInterval(countdown);
+  }, []);
+
+  const togglePreviewOption = (optId) => {
+    setSelectedPreviewOpts((prev) =>
+      prev.includes(optId) ? prev.filter((id) => id !== optId) : [...prev, optId]
+    );
+  };
+
+  // Hitung simulasi poin proporsional PG Kompleks (Maks 4 Poin)
+  const previewCorrectPicked = selectedPreviewOpts.filter((id) => id === 0 || id === 1).length;
+  const previewWrongPicked = selectedPreviewOpts.filter((id) => id === 2 || id === 3).length;
+  const previewEarnedPoints = Math.max(0, previewCorrectPicked * 2 - previewWrongPicked);
+  const formattedPreviewTimer = `00:${String(Math.floor(previewSeconds / 60)).padStart(2, '0')}:${String(previewSeconds % 60).padStart(2, '0')}`;
 
   useEffect(() => {
     const handleScroll = () => {
@@ -535,132 +676,275 @@ export default function Landing({ onEnterApp }) {
             </div>
           </motion.div>
 
-          {/* INTERACTIVE APP PREVIEW CARD (MOCKUP REALISTIS v3.5) */}
+          {/* INTERACTIVE APP PREVIEW CARD (MOCKUP REALISTIS v3.5 - ANIMASI & RESPONSIF SAAT MOUSE MENDEKATI) */}
           <motion.div
-            initial={{ opacity: 0, y: 30 }}
+            initial={{ opacity: 0, y: 32 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.7, delay: 0.3 }}
-            className="relative mx-auto max-w-4xl 2xl:max-w-5xl"
+            transition={{ duration: 0.7, delay: 0.25, ease: [0.16, 1, 0.3, 1] }}
+            className="relative mx-auto max-w-4xl 2xl:max-w-5xl [perspective:1400px]"
           >
-            {/* Ambient Backlight Glow */}
-            <div className="absolute -inset-1 bg-gradient-to-r from-indigo-500/20 via-purple-500/20 to-fuchsia-500/20 rounded-3xl blur-2xl opacity-75" />
+            {/* Dynamic Ambient Backlight Glow (Merespons Kedekatan Mouse) */}
+            <motion.div
+              style={{ opacity: auraOpacity, scale: auraScale }}
+              className="pointer-events-none absolute -inset-2 sm:-inset-3.5 bg-gradient-to-r from-indigo-500/30 via-purple-500/25 to-fuchsia-500/30 rounded-[2.2rem] blur-2xl transition-colors duration-500"
+            />
 
-            {/* Browser / PID Interactive Window Mockup */}
-            <div className="relative bg-white rounded-3xl border border-slate-200/90 shadow-2xl shadow-indigo-950/10 overflow-hidden text-left">
+            {/* 3D Tilt & Cursor-Tracking Border Shell */}
+            <motion.div
+              ref={previewCardRef}
+              style={{
+                rotateX: smoothTiltX,
+                rotateY: smoothTiltY,
+                scale: cardScale,
+                transformStyle: 'preserve-3d'
+              }}
+              className="relative rounded-[1.6rem] sm:rounded-[1.85rem] p-[1.5px] shadow-2xl shadow-indigo-950/12 will-change-transform"
+            >
+              {/* Animated Reactive Border Layer */}
+              <motion.div
+                style={{ background: borderGlowBg }}
+                className="pointer-events-none absolute inset-0 rounded-[1.6rem] sm:rounded-[1.85rem] opacity-90"
+              />
 
-              {/* Window Header Bar */}
-              <div className="bg-slate-50/90 border-b border-slate-200/80 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div className="w-3 h-3 rounded-full bg-rose-400" />
-                  <div className="w-3 h-3 rounded-full bg-amber-400" />
-                  <div className="w-3 h-3 rounded-full bg-emerald-400" />
-                  <span className="ml-2 text-[11px] font-bold text-slate-500 font-mono hidden sm:inline">
-                    e-quest.app • HP, Laptop & Papan Interaktif Digital (PID) Ready
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-bold border border-emerald-200">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    Semester Aktif • Live
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold border border-indigo-200 inline-flex items-center gap-1">
-                    <Timer size={12} /> 00:58:24
-                  </span>
-                </div>
-              </div>
+              {/* Browser / PID Interactive Window Mockup */}
+              <div className="relative bg-white rounded-[calc(1.6rem-1.5px)] sm:rounded-[calc(1.85rem-1.5px)] overflow-hidden text-left">
 
-              {/* Realistic CBT Interface Preview */}
-              <div className="p-5 sm:p-8 bg-[#fcfcfd]">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-slate-100">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <span className="text-[11px] font-extrabold text-indigo-600 uppercase tracking-wider">Asesmen Terstandar TKA</span>
-                      <span className="text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5 rounded-full">Pilihan Ganda Kompleks</span>
+                {/* Cursor Spotlight Layer */}
+                <motion.div
+                  style={{ background: spotlightBg }}
+                  className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-300"
+                />
+
+                {/* Window Header Bar */}
+                <div className="relative z-10 bg-slate-50/95 backdrop-blur-md border-b border-slate-200/80 px-3.5 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className={`w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-rose-400 transition-transform duration-300 ${isNearPreview ? 'scale-110' : ''}`} />
+                      <span className={`w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-amber-400 transition-transform duration-300 delay-75 ${isNearPreview ? 'scale-110' : ''}`} />
+                      <span className={`w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-emerald-400 transition-transform duration-300 delay-150 ${isNearPreview ? 'scale-110' : ''}`} />
                     </div>
-                    <h3 className="font-display text-base sm:text-xl font-extrabold text-slate-900">Literasi & Numerasi Kontekstual Terpadu</h3>
+                    <span className="ml-1 sm:ml-2 text-[10px] sm:text-[11px] font-bold text-slate-600 font-mono truncate">
+                      e-quest.app • HP, Laptop &amp; Papan Interaktif Digital (PID) Ready
+                    </span>
                   </div>
-                  <div className="text-left sm:text-right">
-                    <span className="text-xs font-bold text-slate-400">Butir Soal</span>
-                    <span className="ml-1.5 font-display text-lg sm:text-xl font-black text-slate-900">04 <span className="text-xs font-sans font-semibold text-slate-400">/ 25 • Target 100 Poin</span></span>
+                  <div className="flex items-center gap-1.5 sm:gap-2 ml-auto sm:ml-0">
+                    <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] sm:text-[11px] font-bold border border-emerald-200 shadow-2xs">
+                      <span className="relative flex h-2 w-2">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                      </span>
+                      Semester Aktif • Live
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] sm:text-[11px] font-extrabold border border-indigo-200 inline-flex items-center gap-1 font-mono tabular-nums shadow-2xs">
+                      <Timer size={12} className="text-indigo-600 animate-pulse" />
+                      {formattedPreviewTimer}
+                    </span>
                   </div>
                 </div>
 
-                {/* Stimulus Preview Box */}
-                <div className="bg-gradient-to-r from-amber-50/80 to-indigo-50/60 p-4 sm:p-5 rounded-2xl border border-amber-200/80 mb-5">
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <div className="flex items-center gap-2">
-                      <BookOpen size={16} className="text-amber-700 shrink-0" />
-                      <span className="text-xs font-extrabold text-amber-900 uppercase tracking-wide">
-                        Stimulus Wacana & Data Pengamatan (TKA Ready)
+                {/* Realistic CBT Interface Preview */}
+                <div className="relative z-10 p-4 sm:p-7 lg:p-8 bg-gradient-to-b from-[#fcfcfd]/95 to-white/95">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-4 sm:mb-5 border-b border-slate-100">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
+                        <span className="text-[10px] sm:text-[11px] font-extrabold text-indigo-600 uppercase tracking-wider">Asesmen Terstandar TKA</span>
+                        <span className="text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-2.5 py-0.5 rounded-full">
+                          Pilihan Ganda Kompleks
+                        </span>
+                      </div>
+                      <h3 className="font-display text-base sm:text-xl font-extrabold text-slate-900">
+                        Literasi &amp; Numerasi Kontekstual Terpadu
+                      </h3>
+                    </div>
+                    <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 bg-slate-50/90 sm:bg-transparent px-3 py-2 sm:p-0 rounded-xl border border-slate-200/70 sm:border-0">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-[11px] sm:text-xs font-bold text-slate-400">Butir Soal</span>
+                        <span className="font-display text-base sm:text-xl font-black text-slate-900 tabular-nums">
+                          04 <span className="text-xs font-sans font-semibold text-slate-400">/ 25 • Target 100 Poin</span>
+                        </span>
+                      </div>
+                      {/* Progress Bar Mini Animasi */}
+                      <div className="w-24 sm:w-36 h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
+                        <motion.div
+                          initial={{ width: 0 }}
+                          whileInView={{ width: '36%' }}
+                          viewport={{ once: true }}
+                          transition={{ duration: 0.9, ease: 'easeOut' }}
+                          className="h-full rounded-full bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Stimulus Preview Box */}
+                  <motion.div
+                    whileHover={{ y: -2 }}
+                    transition={{ type: 'spring', stiffness: 300, damping: 24 }}
+                    className="bg-gradient-to-r from-amber-50/90 via-amber-50/50 to-indigo-50/70 p-3.5 sm:p-5 rounded-2xl border border-amber-200/80 hover:border-amber-300 hover:shadow-sm transition-all mb-4 sm:mb-5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-6 h-6 rounded-lg bg-amber-100/80 text-amber-700 flex items-center justify-center shrink-0">
+                          <BookOpen size={14} />
+                        </div>
+                        <span className="text-[11px] sm:text-xs font-extrabold text-amber-900 uppercase tracking-wide">
+                          Stimulus Wacana &amp; Data Pengamatan (TKA Ready)
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-bold text-amber-800/80 bg-white/80 px-2.5 py-0.5 rounded-full border border-amber-200/70">
+                        Terhubung ke Soal No. 4 - 6
                       </span>
                     </div>
-                    <span className="text-[10px] font-semibold text-slate-500 hidden sm:inline">Terhubung ke Soal No. 4 - 6</span>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed font-medium">
+                      &ldquo;Hasil pengamatan pertumbuhan kecambah kacang hijau selama 5 hari menunjukkan rata-rata pertambahan tinggi di ruang gelap mencapai 10,4 cm (batang pucat), sedangkan di tempat terang 4,8 cm dengan daun hijau segar...&rdquo;
+                    </p>
+                  </motion.div>
+
+                  {/* Question & Interactive Options Preview */}
+                  <div className="space-y-3.5 mb-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs sm:text-[15px] font-bold text-slate-800 leading-snug">
+                        Berdasarkan data stimulus di atas, pilihlah <span className="text-indigo-600 underline decoration-indigo-300 underline-offset-2">dua simpulan ilmiah</span> yang tepat mengenai pengaruh cahaya terhadap pertumbuhan tanaman!
+                      </p>
+                      <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50/80 px-2 py-0.5 rounded-md border border-indigo-100 shrink-0">
+                        Klik opsi untuk simulasi
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs sm:text-sm">
+                      {previewQuizOptions.map((opt) => {
+                        const isSelected = selectedPreviewOpts.includes(opt.id);
+                        return (
+                          <motion.button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => togglePreviewOption(opt.id)}
+                            whileHover={{ y: -2.5, scale: 1.01 }}
+                            whileTap={{ scale: 0.985 }}
+                            transition={{ type: 'spring', stiffness: 360, damping: 24 }}
+                            className={`w-full text-left p-3 sm:p-3.5 rounded-xl border transition-colors flex items-center gap-3 cursor-pointer group ${
+                              isSelected
+                                ? 'border-indigo-500 bg-indigo-50/90 text-indigo-950 font-semibold shadow-xs ring-2 ring-indigo-500/10'
+                                : 'border-slate-200/90 bg-white hover:border-indigo-300 hover:bg-indigo-50/30 text-slate-700 font-medium'
+                            }`}
+                          >
+                            <motion.span
+                              layout
+                              className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg font-bold flex items-center justify-center text-xs shrink-0 transition-colors ${
+                                isSelected
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'bg-slate-100 text-slate-600 group-hover:bg-indigo-100 group-hover:text-indigo-700'
+                              }`}
+                            >
+                              {isSelected ? <Check size={14} strokeWidth={3} /> : opt.letter}
+                            </motion.span>
+                            <span className="leading-snug flex-1">{opt.text}</span>
+                          </motion.button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed font-medium">
-                    "Hasil pengamatan pertumbuhan kecambah kacang hijau selama 5 hari menunjukkan rata-rata pertambahan tinggi di ruang gelap mencapai 10,4 cm (batang pucat), sedangkan di tempat terang 4,8 cm dengan daun hijau segar..."
-                  </p>
-                </div>
 
-                {/* Question & Options Preview */}
-                <div className="space-y-3.5 mb-5">
-                  <p className="text-sm sm:text-[15px] font-bold text-slate-800 leading-snug">
-                    Berdasarkan data stimulus di atas, pilihlah <span className="text-indigo-600 underline decoration-indigo-300 underline-offset-2">dua simpulan ilmiah</span> yang tepat mengenai pengaruh cahaya terhadap pertumbuhan tanaman!
-                  </p>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs sm:text-sm">
-                    <div className="p-3.5 rounded-xl border border-indigo-500 bg-indigo-50/90 text-indigo-950 font-semibold flex items-center gap-3 shadow-2xs">
-                      <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white font-bold flex items-center justify-center text-xs shrink-0"><Check size={14} /></span>
-                      <span>Hormon auksin bekerja optimal memanjangkan sel di kondisi gelap</span>
+                  {/* Bottom Bar Preview */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3.5 border-t border-slate-100 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 font-bold border border-purple-200">
+                        Level: HOTS (Penalaran)
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold border border-indigo-200 tabular-nums">
+                        Bobot Tipe: 4 Poin (Proporsional • Simulasi: {previewEarnedPoints}/4 Poin)
+                      </span>
                     </div>
-                    <div className="p-3.5 rounded-xl border border-indigo-500 bg-indigo-50/90 text-indigo-950 font-semibold flex items-center gap-3 shadow-2xs">
-                      <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white font-bold flex items-center justify-center text-xs shrink-0"><Check size={14} /></span>
-                      <span>Cahaya matahari diperlukan untuk pembentukan klorofil daun</span>
-                    </div>
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-medium flex items-center gap-3">
-                      <span className="w-6 h-6 rounded-lg bg-slate-100 text-slate-600 font-bold flex items-center justify-center text-xs shrink-0">C</span>
-                      <span>Intensitas cahaya terang mempercepat peristiwa etiolasi batang</span>
-                    </div>
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-medium flex items-center gap-3">
-                      <span className="w-6 h-6 rounded-lg bg-slate-100 text-slate-600 font-bold flex items-center justify-center text-xs shrink-0">D</span>
-                      <span>Cahaya tidak berpengaruh terhadap kualitas warna daun kecambah</span>
-                    </div>
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.03, x: 2 }}
+                      whileTap={{ scale: 0.97 }}
+                      onClick={() => onEnterApp('student')}
+                      className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-bold text-xs sm:text-[13px] flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-sm shadow-indigo-600/20 group"
+                    >
+                      <span>Coba Portal Ujian</span>
+                      <ArrowRight size={14} className="group-hover:translate-x-1 transition-transform" />
+                    </motion.button>
                   </div>
+
                 </div>
+              </div>
+            </motion.div>
 
-                {/* Bottom Bar Preview */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-3.5 border-t border-slate-100 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 font-bold border border-purple-200">Level: HOTS (Penalaran)</span>
-                    <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">Bobot Tipe: 4 Poin (Proporsional)</span>
-                  </div>
-                  <button onClick={() => onEnterApp('student')} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs sm:text-[13px] flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs">
-                    <span>Coba Portal Ujian</span>
-                    <ArrowRight size={14} />
-                  </button>
+            {/* Floating Metric Badges (Parallax 3D di Desktop/Tablet & Grid Responsif di Mobile) */}
+            <motion.div
+              style={{ x: badgeTopX, y: badgeTopY }}
+              className="hidden md:block absolute -top-5 -right-3 lg:-right-6 z-20"
+            >
+              <motion.div
+                animate={{ y: [0, -6, 0] }}
+                transition={{ duration: 4.2, repeat: Infinity, ease: 'easeInOut' }}
+                whileHover={{ scale: 1.05, y: -2 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => onEnterApp('student')}
+                className="bg-white/95 backdrop-blur-xl border border-indigo-200/80 hover:border-indigo-400 rounded-2xl p-3.5 shadow-xl shadow-indigo-950/10 flex items-center gap-3 cursor-pointer transition-colors"
+              >
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                  <QrCode size={19} />
                 </div>
+                <div className="text-left">
+                  <p className="text-xs font-extrabold text-slate-900">Login Scan QR Instan</p>
+                  <p className="text-[11px] text-slate-500 font-medium">Tanpa ketik NISN &amp; sandi manual</p>
+                </div>
+              </motion.div>
+            </motion.div>
 
-              </div>
-            </div>
+            <motion.div
+              style={{ x: badgeBottomX, y: badgeBottomY }}
+              className="hidden md:block absolute -bottom-5 -left-3 lg:-left-6 z-20"
+            >
+              <motion.div
+                animate={{ y: [0, 6, 0] }}
+                transition={{ duration: 4.6, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
+                whileHover={{ scale: 1.05, y: -2 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => onEnterApp('admin')}
+                className="bg-white/95 backdrop-blur-xl border border-purple-200/80 hover:border-purple-400 rounded-2xl p-3.5 shadow-xl shadow-indigo-950/10 flex items-center gap-3 cursor-pointer transition-colors"
+              >
+                <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
+                  <BrainCircuit size={19} />
+                </div>
+                <div className="text-left">
+                  <p className="text-xs font-extrabold text-slate-900">e-Quest AI Studio TKA</p>
+                  <p className="text-[11px] text-slate-500 font-medium">Otomatis CP, TP, Kisi-kisi &amp; Kartu Soal</p>
+                </div>
+              </motion.div>
+            </motion.div>
 
-            {/* Floating Metric Badges */}
-            <div className="absolute -top-4 -right-2 sm:-top-5 sm:-right-5 bg-white/95 backdrop-blur-xl border border-slate-200/90 rounded-2xl p-3.5 shadow-xl hidden md:flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                <QrCode size={19} />
-              </div>
-              <div className="text-left">
-                <p className="text-xs font-extrabold text-slate-900">Login Scan QR Instan</p>
-                <p className="text-[11px] text-slate-500 font-medium">Tanpa ketik NISN & sandi manual</p>
-              </div>
-            </div>
+            {/* Tampilan Badge Responsif Khusus Layar Kecil / Smartphone */}
+            <div className="grid grid-cols-1 xs:grid-cols-2 gap-3 mt-4 md:hidden text-left">
+              <motion.div
+                whileTap={{ scale: 0.98 }}
+                onClick={() => onEnterApp('student')}
+                className="bg-white/95 backdrop-blur-xl border border-indigo-200/80 rounded-2xl p-3 shadow-sm flex items-center gap-3 cursor-pointer"
+              >
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                  <QrCode size={18} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-slate-900 truncate">Login Scan QR Instan</p>
+                  <p className="text-[11px] text-slate-500 font-medium truncate">Tanpa ketik NISN &amp; sandi manual</p>
+                </div>
+              </motion.div>
 
-            <div className="absolute -bottom-4 -left-2 sm:-bottom-5 sm:-left-5 bg-white/95 backdrop-blur-xl border border-slate-200/90 rounded-2xl p-3.5 shadow-xl hidden md:flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center">
-                <BrainCircuit size={19} />
-              </div>
-              <div className="text-left">
-                <p className="text-xs font-extrabold text-slate-900">e-Quest AI Studio TKA</p>
-                <p className="text-[11px] text-slate-500 font-medium">Otomatis CP, TP, Kisi-kisi & Kartu Soal</p>
-              </div>
+              <motion.div
+                whileTap={{ scale: 0.98 }}
+                onClick={() => onEnterApp('admin')}
+                className="bg-white/95 backdrop-blur-xl border border-purple-200/80 rounded-2xl p-3 shadow-sm flex items-center gap-3 cursor-pointer"
+              >
+                <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
+                  <BrainCircuit size={18} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-slate-900 truncate">e-Quest AI Studio TKA</p>
+                  <p className="text-[11px] text-slate-500 font-medium truncate">Otomatis CP, TP, Kisi-kisi &amp; Kartu Soal</p>
+                </div>
+              </motion.div>
             </div>
 
           </motion.div>
