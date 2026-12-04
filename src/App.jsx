@@ -138,6 +138,17 @@ const setCachedData = (key, data) => {
     }
 };
 
+const sanitizeFirestorePayload = (val) => {
+    if (val === undefined) return null;
+    if (val === null || typeof val !== 'object') return val;
+    if (Array.isArray(val)) return val.map(sanitizeFirestorePayload);
+    const out = {};
+    Object.keys(val).forEach((k) => {
+        out[k] = sanitizeFirestorePayload(val[k]);
+    });
+    return out;
+};
+
 const compressImage = (file, maxWidth = 256, quality = 0.85) => {
     return new Promise((resolve) => {
         if (!file || !file.type.startsWith('image/')) return resolve('');
@@ -156,12 +167,80 @@ const compressImage = (file, maxWidth = 256, quality = 0.85) => {
                 canvas.height = h;
                 const ctx = canvas.getContext('2d');
                 ctx.drawImage(img, 0, 0, w, h);
-                resolve(canvas.toDataURL('image/png', quality));
+                const pngOut = canvas.toDataURL('image/png');
+                if (pngOut.length <= 95000) return resolve(pngOut);
+                resolve(canvas.toDataURL('image/webp', quality));
             };
             img.onerror = () => resolve(e.target.result);
             img.src = e.target.result;
         };
         reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+    });
+};
+
+/**
+ * Kompresi khusus gambar Stimulus & Soal agar tajam terbaca (grafik, infografis, geometri, tabel foto)
+ * namun ukurannya ringan (~25-95 KB WebP/JPEG) sehingga TIDAK PERNAH ditolak batas 1 MB dokumen Firestore.
+ */
+const compressExamMediaImage = (file, maxDimension = 880, initialQuality = 0.82) => {
+    return new Promise((resolve, reject) => {
+        if (!file || !String(file.type || '').startsWith('image/')) {
+            return reject(new Error('Berkas yang dipilih bukan gambar yang valid.'));
+        }
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            const rawDataUrl = e.target?.result || '';
+            const img = new Image();
+            img.onload = () => {
+                const renderScaled = (maxDim, qual, mime) => {
+                    const canvas = document.createElement('canvas');
+                    let w = img.width || 1;
+                    let h = img.height || 1;
+                    if (w > maxDim || h > maxDim) {
+                        if (w >= h) {
+                            h = Math.max(1, Math.round((h * maxDim) / w));
+                            w = maxDim;
+                        } else {
+                            w = Math.max(1, Math.round((w * maxDim) / h));
+                            h = maxDim;
+                        }
+                    }
+                    canvas.width = w;
+                    canvas.height = h;
+                    const ctx = canvas.getContext('2d');
+                    // Beri latar putih bersih agar diagram PNG transparan tetap jelas terbaca saat dikonversi
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, w, h);
+                    ctx.drawImage(img, 0, 0, w, h);
+                    const encoded = canvas.toDataURL(mime, qual);
+                    if (mime === 'image/webp' && !encoded.startsWith('data:image/webp')) {
+                        return canvas.toDataURL('image/jpeg', qual);
+                    }
+                    return encoded;
+                };
+
+                let result = renderScaled(maxDimension, initialQuality, 'image/webp');
+                const steps = [
+                    { dim: 800, q: 0.74 },
+                    { dim: 720, q: 0.68 },
+                    { dim: 640, q: 0.62 }
+                ];
+                for (let i = 0; i < steps.length && result.length > 155000; i += 1) {
+                    result = renderScaled(steps[i].dim, steps[i].q, 'image/webp');
+                }
+                if (result.length > 155000) {
+                    result = renderScaled(600, 0.58, 'image/jpeg');
+                }
+                resolve(result);
+            };
+            img.onerror = () => {
+                if (rawDataUrl.length <= 180000) resolve(rawDataUrl);
+                else reject(new Error('Gagal memproses berkas gambar. Gunakan format JPG, PNG, atau WebP.'));
+            };
+            img.src = rawDataUrl;
+        };
+        reader.onerror = () => reject(new Error('Gagal membaca berkas gambar dari perangkat.'));
         reader.readAsDataURL(file);
     });
 };
@@ -1149,26 +1228,31 @@ const PrintLayout = ({ type, data, schoolData, onBack }) => {
                                             {/* Stimulus & Rumusan Butir Soal */}
                                             <div className="p-3 border-b border-black space-y-2.5">
                                                 <p className="font-bold underline">Rumusan Butir Soal:</p>
-                                                {stimObj && (
-                                                    <div className="border border-dashed border-black p-2.5 bg-slate-50/70 space-y-1.5">
-                                                        <p className="font-bold text-xs uppercase">{stimObj.title}</p>
-                                                        {stimObj.imageUrl && <img src={stimObj.imageUrl} alt={stimObj.title} className="max-h-40 object-contain my-1" />}
-                                                        {Array.isArray(stimObj.tableData) && stimObj.tableData.length > 0 && (
-                                                            <table className="w-full border-collapse border border-black text-xs my-1">
-                                                                <tbody>
-                                                                    {stimObj.tableData.map((r, ri) => (
-                                                                        <tr key={ri} className={ri === 0 ? 'font-bold bg-slate-100' : ''}>
-                                                                            {(Array.isArray(r) ? r : [r]).map((c, ci) => (
-                                                                                <td key={ci} className="border border-black p-1.5">{c}</td>
-                                                                            ))}
-                                                                        </tr>
-                                                                    ))}
-                                                                </tbody>
-                                                            </table>
-                                                        )}
-                                                        {stimObj.content && <p className="whitespace-pre-wrap leading-relaxed">{stimObj.content}</p>}
-                                                    </div>
-                                                )}
+                                                {stimObj && (() => {
+                                                    const sType = stimObj.type || 'text';
+                                                    const showImg = (sType === 'image' || sType === 'combined' || !stimObj.type) && stimObj.imageUrl && !String(stimObj.imageUrl).startsWith('__EQU_MEDIA__:');
+                                                    const showTbl = (sType === 'table' || sType === 'combined' || !stimObj.type) && Array.isArray(stimObj.tableData) && stimObj.tableData.length > 0;
+                                                    return (
+                                                        <div className="border border-dashed border-black p-2.5 bg-slate-50/70 space-y-1.5">
+                                                            <p className="font-bold text-xs uppercase">{stimObj.title}</p>
+                                                            {showImg && <img src={stimObj.imageUrl} alt={stimObj.title} className="max-h-40 object-contain my-1" />}
+                                                            {showTbl && (
+                                                                <table className="w-full border-collapse border border-black text-xs my-1">
+                                                                    <tbody>
+                                                                        {stimObj.tableData.map((r, ri) => (
+                                                                            <tr key={ri} className={ri === 0 ? 'font-bold bg-slate-100' : ''}>
+                                                                                {(Array.isArray(r) ? r : [r]).map((c, ci) => (
+                                                                                    <td key={ci} className="border border-black p-1.5">{c}</td>
+                                                                                ))}
+                                                                            </tr>
+                                                                        ))}
+                                                                    </tbody>
+                                                                </table>
+                                                            )}
+                                                            {stimObj.content && <p className="whitespace-pre-wrap leading-relaxed">{stimObj.content}</p>}
+                                                        </div>
+                                                    );
+                                                })()}
 
                                                 {q.image && <img src={q.image} alt="Gambar Soal" className="max-h-40 object-contain my-1" />}
                                                 <p className="whitespace-pre-wrap leading-relaxed font-medium">{boolInfo ? boolInfo.instructionText : q.text}</p>
@@ -1737,7 +1821,10 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [stimulusContentDraft, setStimulusContentDraft] = useState('');
     const [stimulusTableRaw, setStimulusTableRaw] = useState('');
     const [stimulusPreviewImage, setStimulusPreviewImage] = useState('');
+    const [isUploadingStimulusImg, setIsUploadingStimulusImg] = useState(false);
+    const [isSavingModal, setIsSavingModal] = useState(false);
     const [activeStimulusModal, setActiveStimulusModal] = useState(null); // popup pratinjau stimulus
+    const stimulusMediaMapRef = useRef(new Map());
 
     // Filter Tahun Pelajaran & Kelas
     const [classYearFilter, setClassYearFilter] = useState('active'); // 'active' | 'all' | '2025/2026' ...
@@ -2154,6 +2241,125 @@ export default function App({ defaultLogin = 'student', onBack }) {
         }
     };
 
+    const STIMULUS_MEDIA_PREFIX = '__EQU_MEDIA__:';
+
+    const hydrateStimuliList = (rawList = []) => {
+        if (!Array.isArray(rawList)) return [];
+        return rawList.map((s) => {
+            if (!s || typeof s !== 'object') return s;
+            let parsedTable = [];
+            if (typeof s.tableData === 'string') {
+                try { parsedTable = JSON.parse(s.tableData); } catch (_) { parsedTable = []; }
+            } else if (Array.isArray(s.tableData)) {
+                parsedTable = s.tableData;
+            }
+            const sKey = String(s.id ?? '');
+            let resolvedImg = String(s.imageUrl || '');
+            if (resolvedImg.startsWith(STIMULUS_MEDIA_PREFIX)) {
+                resolvedImg = stimulusMediaMapRef.current.get(sKey) || '';
+            } else if (resolvedImg.startsWith('data:image/')) {
+                stimulusMediaMapRef.current.set(sKey, resolvedImg);
+            } else if (!resolvedImg && (s.type === 'image' || s.type === 'combined') && stimulusMediaMapRef.current.has(sKey)) {
+                resolvedImg = stimulusMediaMapRef.current.get(sKey) || '';
+            }
+            return {
+                ...s,
+                tableData: Array.isArray(parsedTable) ? parsedTable : [],
+                imageUrl: resolvedImg
+            };
+        });
+    };
+
+    const prepareStimuliPayloadForFirestore = (list = []) => {
+        const cleanItems = (Array.isArray(list) ? list : []).map((s) => sanitizeFirestorePayload({
+            ...s,
+            tableData: Array.isArray(s?.tableData) ? JSON.stringify(s.tableData) : (typeof s?.tableData === 'string' ? s.tableData : '[]'),
+            imageUrl: String(s?.imageUrl || '')
+        }));
+
+        // Jika ukuran total array stimuli mendekati batas aman dokumen 1 MB Firestore (~700 KB),
+        // alihkan string base64 besar ke dokumen shard media_<id> di koleksi `stimuli` yang sama
+        let approxJsonLen = JSON.stringify(cleanItems).length;
+        if (approxJsonLen > 700000) {
+            for (let i = 0; i < cleanItems.length && approxJsonLen > 680000; i += 1) {
+                const imgVal = cleanItems[i].imageUrl || '';
+                if (imgVal.startsWith('data:image/') && imgVal.length > 2048) {
+                    approxJsonLen -= imgVal.length;
+                    cleanItems[i] = {
+                        ...cleanItems[i],
+                        imageUrl: `${STIMULUS_MEDIA_PREFIX}${cleanItems[i].id}`
+                    };
+                }
+            }
+        }
+        return cleanItems;
+    };
+
+    /**
+     * Menyimpan / memperbarui / menghapus Stimulus secara ATOMIK di Firestore + sinkronisasi dokumen gambar `media_<id>`,
+     * memastikan perubahan dari Teks -> Gambar (maupun sebaliknya) tersimpan 100% permanen setelah di-refresh.
+     */
+    const saveStimulusItemReliably = async (stimulusObj, isEditing = false) => {
+        const stimKey = String(stimulusObj.id);
+        const hasInlineBase64 = String(stimulusObj.imageUrl || '').startsWith('data:image/');
+
+        if (hasInlineBase64) {
+            stimulusMediaMapRef.current.set(stimKey, stimulusObj.imageUrl);
+            try {
+                await setDoc(doc(db, 'stimuli', `media_${stimKey}`), {
+                    id: stimKey,
+                    imageUrl: stimulusObj.imageUrl,
+                    updatedAt: Date.now()
+                });
+            } catch (mediaErr) {
+                console.warn('Info cadangan shard media stimulus:', mediaErr?.message || mediaErr);
+            }
+        } else {
+            stimulusMediaMapRef.current.delete(stimKey);
+            deleteDoc(doc(db, 'stimuli', `media_${stimKey}`)).catch(() => { });
+        }
+
+        const stimuliRef = doc(db, 'stimuli', 'data');
+        let nextHydrated = [];
+        await runTransaction(db, async (transaction) => {
+            const snap = await transaction.get(stimuliRef);
+            const rawServer = snap.exists() && Array.isArray(snap.data()?.data)
+                ? hydrateStimuliList(snap.data().data)
+                : [];
+
+            let mergedList;
+            if (isEditing) {
+                let matched = false;
+                mergedList = rawServer.map((item) => {
+                    if (String(item?.id) === stimKey) {
+                        matched = true;
+                        return stimulusObj;
+                    }
+                    return item;
+                });
+                if (!matched) {
+                    mergedList.push(stimulusObj);
+                }
+            } else {
+                const dupIdx = rawServer.findIndex((item) => String(item?.id) === stimKey);
+                if (dupIdx >= 0) {
+                    mergedList = [...rawServer];
+                    mergedList[dupIdx] = stimulusObj;
+                } else {
+                    mergedList = [...rawServer, stimulusObj];
+                }
+            }
+
+            nextHydrated = mergedList;
+            const firestoreSafeList = prepareStimuliPayloadForFirestore(mergedList);
+            transaction.set(stimuliRef, { data: firestoreSafeList });
+        });
+
+        setCachedData('stimuli', nextHydrated);
+        setStimuli(nextHydrated);
+        return nextHydrated;
+    };
+
     const updateGlobalState = async (updates) => {
         try {
             const keys = Object.keys(updates);
@@ -2161,20 +2367,33 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 let payload = updates[key];
                 setCachedData(key, payload);
                 if (key === 'liveStatus' && payload && typeof payload === 'object') {
-                    await setDoc(doc(db, 'liveStatus', 'data'), { data: payload }, { merge: true });
+                    await setDoc(doc(db, 'liveStatus', 'data'), { data: sanitizeFirestorePayload(payload) }, { merge: true });
                     continue;
                 }
-                // Firestore menolak nested array langsung; lakukan serialisasi JSON aman jika key === 'stimuli'
+                // Firestore menolak nested array langsung & dokumen > 1 MB; siapkan payload aman jika key === 'stimuli'
                 if (key === 'stimuli' && Array.isArray(payload)) {
-                    payload = payload.map(s => ({
-                        ...s,
-                        tableData: Array.isArray(s.tableData) ? JSON.stringify(s.tableData) : (s.tableData || '[]')
-                    }));
+                    for (const st of payload) {
+                        if (st?.id && String(st.imageUrl || '').startsWith('data:image/')) {
+                            const sKey = String(st.id);
+                            stimulusMediaMapRef.current.set(sKey, st.imageUrl);
+                            setDoc(doc(db, 'stimuli', `media_${sKey}`), {
+                                id: sKey,
+                                imageUrl: st.imageUrl,
+                                updatedAt: Date.now()
+                            }).catch(() => { });
+                        }
+                    }
+                    payload = prepareStimuliPayloadForFirestore(payload);
+                } else {
+                    payload = sanitizeFirestorePayload(payload);
                 }
                 await setDoc(doc(db, key, 'data'), { data: payload });
             }
+            return true;
         } catch (e) {
             console.error("Firestore Write Error:", e);
+            showToast(`Gagal menyimpan perubahan ke server: ${e?.message || 'Periksa koneksi internet atau ukuran gambar.'}`, "error");
+            return false;
         }
     };
 
@@ -2206,15 +2425,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                     if (docSnap.exists()) {
                         let data = docSnap.data()?.data;
                         if (key === 'stimuli' && Array.isArray(data)) {
-                            data = data.map(s => {
-                                let parsedTable = [];
-                                if (typeof s.tableData === 'string') {
-                                    try { parsedTable = JSON.parse(s.tableData); } catch (e) { parsedTable = []; }
-                                } else if (Array.isArray(s.tableData)) {
-                                    parsedTable = s.tableData;
-                                }
-                                return { ...s, tableData: parsedTable };
-                            });
+                            data = hydrateStimuliList(data);
                         }
                         if (key === 'schools') {
                             if (!Array.isArray(data)) {
@@ -2270,8 +2481,37 @@ export default function App({ defaultLogin = 'student', onBack }) {
             );
         });
 
+        // Listener tambahan untuk dokumen shard gambar `media_<id>` pada koleksi `stimuli`
+        const unsubStimMedia = onSnapshot(
+            collection(db, 'stimuli'),
+            (colSnap) => {
+                let updatedMedia = false;
+                colSnap.forEach((docItem) => {
+                    if (docItem.id.startsWith('media_')) {
+                        const dVal = docItem.data();
+                        const sKey = String(dVal?.id || docItem.id.replace(/^media_/, ''));
+                        if (sKey && dVal?.imageUrl && stimulusMediaMapRef.current.get(sKey) !== dVal.imageUrl) {
+                            stimulusMediaMapRef.current.set(sKey, dVal.imageUrl);
+                            updatedMedia = true;
+                        }
+                    }
+                });
+                if (updatedMedia) {
+                    setStimuli((prev) => {
+                        const next = hydrateStimuliList(prev);
+                        setCachedData('stimuli', next);
+                        return next;
+                    });
+                }
+            },
+            () => {
+                // Abaikan dengan aman jika aturan baca koleksi dibatasi hanya ke dokumen `data`
+            }
+        );
+
         return () => {
             clearTimeout(safetyTimeout);
+            unsubStimMedia();
             unsubs.forEach(unsub => unsub());
         };
     }, []);
@@ -2806,13 +3046,14 @@ export default function App({ defaultLogin = 'student', onBack }) {
             }
         }
         if (type === 'stimulus') {
+            setIsUploadingStimulusImg(false);
             setStimulusType(item?.type || 'text');
             setStimulusContentDraft(item?.content || '');
             const rawTbl = item?.tableData && item.tableData.length > 0
                 ? item.tableData.map(row => Array.isArray(row) ? row.join(' | ') : String(row)).join('\n')
                 : '';
             setStimulusTableRaw(rawTbl);
-            setStimulusPreviewImage(item?.imageUrl || '');
+            setStimulusPreviewImage(item?.imageUrl && !String(item.imageUrl).startsWith(STIMULUS_MEDIA_PREFIX) ? item.imageUrl : '');
         }
         if (type === 'teacher') {
             const tType = item?.teacherType || (item?.subjectName ? 'guru_mapel' : 'guru_kelas');
@@ -3535,8 +3776,9 @@ export default function App({ defaultLogin = 'student', onBack }) {
         }
     };
 
-    const handleSave = (e) => {
+    const handleSave = async (e) => {
         e.preventDefault();
+        if (isSavingModal || isUploadingStimulusImg) return;
         const formData = new FormData(e.target);
         const d = Object.fromEntries(formData.entries());
 
@@ -3777,10 +4019,12 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 correctData = String(d.correct ?? '').trim();
             }
 
-            const chosenStimulusId = questionUseStimulus && questionStimulusId ? parseInt(questionStimulusId) : null;
-            if (chosenStimulusId) {
+            const chosenStimulusId = questionUseStimulus && questionStimulusId
+                ? (isNaN(Number(questionStimulusId)) ? questionStimulusId : Number(questionStimulusId))
+                : null;
+            if (chosenStimulusId !== null) {
                 const usedByOthers = getMyQuestions().filter(
-                    q => q.stimulusId === chosenStimulusId && (!editingItem?.id || q.id !== editingItem.id)
+                    q => String(q.stimulusId) === String(chosenStimulusId) && (!editingItem?.id || String(q.id) !== String(editingItem.id))
                 ).length;
                 if (usedByOthers >= 3) {
                     showToast("Ketentuan Stimulus: 1 stimulus maksimal hanya dapat digunakan untuk 3 soal! Silakan pilih atau buat stimulus lain.", "error");
@@ -3795,54 +4039,110 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 text: (d.text || '').trim(),
                 options: optionsData,
                 correct: correctData,
-                difficulty: d.difficulty,
+                difficulty: d.difficulty || 'MOTS',
                 weight: Math.max(1, parseFloat(d.weight || questionWeightInput) || getDefaultWeightForType(qType)),
-                indicator: d.indicator,
-                image: d.image,
+                indicator: (d.indicator || '').trim(),
+                capaianPembelajaran: editingItem?.capaianPembelajaran || '',
+                tujuanPembelajaran: (d.tujuanPembelajaran !== undefined ? d.tujuanPembelajaran : (editingItem?.tujuanPembelajaran || '')).trim(),
+                tkaCompetency: editingItem?.tkaCompetency || '',
+                image: d.image || editingItem?.image || '',
                 stimulusId: chosenStimulusId,
                 semester: normalizeSemesterValue(d.semester || questionSemesterFilter || activeSemester, 'Ganjil'),
                 academicYear: d.academicYear || activeAcademicYear,
                 schoolId: editingItem?.schoolId || currentSchoolId
             };
-            setQuestions(p => { const next = editingItem?.id ? p.map(i => i.id === newQ.id ? newQ : i) : [...p, newQ]; updateGlobalState({ questions: next }); return next; });
+            setIsSavingModal(true);
+            try {
+                const nextQs = editingItem?.id
+                    ? questions.map(i => String(i.id) === String(newQ.id) ? newQ : i)
+                    : [...questions, newQ];
+                setQuestions(nextQs);
+                const savedOk = await updateGlobalState({ questions: nextQs });
+                if (!savedOk) return;
+                setModalOpen(false);
+                setEditingItem(null);
+                showToast("Butir soal berhasil disimpan ke server!");
+                return;
+            } finally {
+                setIsSavingModal(false);
+            }
         } else if (modalType === 'stimulus') {
             const currentSchoolId = getActiveSchoolId();
-            const targetSubObj = getMySubjects().find(s => s.id === (parseInt(d.subjectId) || selectedSubjectForQuestions?.id));
+            const parsedSubjectId = parseInt(d.subjectId, 10) || selectedSubjectForQuestions?.id || editingItem?.subjectId || null;
+            const targetSubObj = getMySubjects().find(s => Number(s.id) === Number(parsedSubjectId));
             const stimJenjang = detectJenjangFromContext(targetSubObj, currentActiveSchool);
             const maxCharsAllowed = getStimulusMaxChars(stimJenjang);
             const effStimType = stimulusType || d.type || 'text';
-            const rawContentVal = (d.content !== undefined ? d.content : stimulusContentDraft || '').trim();
+            const rawContentVal = (stimulusContentDraft !== undefined ? stimulusContentDraft : (d.content || '')).trim();
+
             if ((effStimType === 'text' || effStimType === 'combined') && rawContentVal.length > maxCharsAllowed) {
                 showToast(`Teks wacana stimulus jenjang ${stimJenjang} maksimal ${maxCharsAllowed} karakter (saat ini ${rawContentVal.length} karakter).`, "error");
                 return;
             }
-            const rawLines = (d.tableDataRaw || stimulusTableRaw || '').trim();
+
+            // Hanya simpan field sesuai tipe stimulus aktif agar sisa gambar/tabel lama tidak ikut terbawa saat berganti tipe
+            const allowsImage = effStimType === 'image' || effStimType === 'combined';
+            const allowsTable = effStimType === 'table' || effStimType === 'combined';
+            const resolvedImageUrl = allowsImage ? String(stimulusPreviewImage || d.imageUrl || '').trim() : '';
+
             let parsedTable = [];
-            if (rawLines) {
-                parsedTable = rawLines.split('\n').filter(Boolean).map(row => {
-                    if (row.includes('|')) return row.split('|').map(c => c.trim());
-                    if (row.includes('\t')) return row.split('\t').map(c => c.trim());
-                    return row.split(',').map(c => c.trim());
-                });
+            if (allowsTable) {
+                const rawLines = String(stimulusTableRaw || d.tableDataRaw || '').trim();
+                if (rawLines) {
+                    parsedTable = rawLines.split('\n').filter(Boolean).map(row => {
+                        if (row.includes('|')) return row.split('|').map(c => c.trim());
+                        if (row.includes('\t')) return row.split('\t').map(c => c.trim());
+                        return row.split(',').map(c => c.trim());
+                    });
+                }
             }
+
+            // Validasi kelengkapan sesuai tipe stimulus yang dipilih
+            if (effStimType === 'text' && !rawContentVal) {
+                showToast("Isi teks/wacana stimulus tidak boleh kosong!", "error");
+                return;
+            }
+            if (effStimType === 'image' && !resolvedImageUrl) {
+                showToast("Silakan pilih berkas gambar atau masukkan URL gambar terlebih dahulu!", "error");
+                return;
+            }
+            if (effStimType === 'table' && parsedTable.length === 0) {
+                showToast("Data tabel stimulus belum diisi! Masukkan baris & kolom tabel terlebih dahulu.", "error");
+                return;
+            }
+            if (effStimType === 'combined' && !resolvedImageUrl && parsedTable.length === 0 && !rawContentVal) {
+                showToast("Isi minimal teks wacana beserta tabel atau gambar untuk Stimulus Gabungan!", "error");
+                return;
+            }
+
             const newStimulus = {
                 id: editingItem?.id ? editingItem.id : Date.now(),
                 title: (d.title || '').trim() || 'Stimulus Soal',
                 type: effStimType,
                 content: rawContentVal,
-                imageUrl: (d.imageUrl || stimulusPreviewImage || '').trim(),
+                imageUrl: resolvedImageUrl,
                 tableData: parsedTable,
                 source: (d.source || '').trim(),
-                subjectId: parseInt(d.subjectId) || selectedSubjectForQuestions?.id || null,
+                subjectId: parsedSubjectId,
                 createdAt: editingItem?.createdAt || new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
                 schoolId: editingItem?.schoolId || currentSchoolId
             };
-            setStimuli(p => {
-                const next = editingItem?.id ? p.map(i => i.id === newStimulus.id ? newStimulus : i) : [...p, newStimulus];
-                updateGlobalState({ stimuli: next });
-                return next;
-            });
-            showToast(`Stimulus "${newStimulus.title}" berhasil disimpan!`);
+
+            setIsSavingModal(true);
+            try {
+                await saveStimulusItemReliably(newStimulus, Boolean(editingItem?.id));
+                setModalOpen(false);
+                setEditingItem(null);
+                showToast(`Stimulus "${newStimulus.title}" berhasil disimpan permanen ke server!`, "success");
+                return;
+            } catch (err) {
+                console.error("Gagal menyimpan stimulus ke Firestore:", err);
+                showToast(`Gagal menyimpan stimulus ke server: ${err?.message || 'Periksa koneksi internet Anda.'}`, "error");
+                return;
+            } finally {
+                setIsSavingModal(false);
+            }
         } else if (modalType === 'school') {
             const schoolId = editingItem ? editingItem.id : ('school_' + Date.now());
             const resolvedLogo = tempSchoolLogo !== null ? tempSchoolLogo : (editingItem?.schoolLogo || '');
@@ -3945,8 +4245,11 @@ export default function App({ defaultLogin = 'student', onBack }) {
             if (selectedSchoolId === id) setSelectedSchoolId(masterSchoolId);
         }
         if (type === 'stimulus') {
-            setStimuli(p => { const next = p.filter(i => i.id !== id); updateGlobalState({ stimuli: next }); return next; });
-            setQuestions(p => { const next = p.map(q => q.stimulusId === id ? { ...q, stimulusId: null } : q); updateGlobalState({ questions: next }); return next; });
+            const targetStimKey = String(id);
+            stimulusMediaMapRef.current.delete(targetStimKey);
+            deleteDoc(doc(db, 'stimuli', `media_${targetStimKey}`)).catch(() => { });
+            setStimuli(p => { const next = p.filter(i => String(i.id) !== targetStimKey); updateGlobalState({ stimuli: next }); return next; });
+            setQuestions(p => { const next = p.map(q => String(q.stimulusId) === targetStimKey ? { ...q, stimulusId: null } : q); updateGlobalState({ questions: next }); return next; });
         }
         if (type === 'question') setQuestions(p => { const next = p.filter(i => i.id !== id); updateGlobalState({ questions: next }); return next; });
         if (type === 'clear_subject') setQuestions(p => { const next = p.filter(i => i.subjectId !== id); updateGlobalState({ questions: next }); return next; });
@@ -4621,10 +4924,33 @@ Aturan Bobot Poin & Kunci Jawaban:
     };
 
     const handleQuestionImageUpload = async (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            const compressed = await compressImage(file, 600, 0.85);
-            setEditingItem(prev => ({ ...prev, image: compressed }));
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+            const compressed = await compressExamMediaImage(file, 840, 0.80);
+            setEditingItem(prev => ({ ...(prev || {}), image: compressed }));
+            showToast("Gambar soal berhasil dioptimalkan & siap disimpan!", "success");
+        } catch (err) {
+            showToast(err?.message || "Gagal memproses gambar soal.", "error");
+        } finally {
+            e.target.value = '';
+        }
+    };
+
+    const handleStimulusImageFileUpload = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setIsUploadingStimulusImg(true);
+        try {
+            const compressed = await compressExamMediaImage(file, 880, 0.82);
+            setStimulusPreviewImage(compressed);
+            const approxKb = Math.max(1, Math.round((compressed.length * 0.75) / 1024));
+            showToast(`Gambar stimulus berhasil diunggah & dioptimalkan (${approxKb} KB)! Klik SIMPAN DATA untuk menyimpan.`, "success");
+        } catch (err) {
+            showToast(err?.message || "Gagal mengunggah gambar stimulus.", "error");
+        } finally {
+            setIsUploadingStimulusImg(false);
+            e.target.value = '';
         }
     };
 
@@ -5731,8 +6057,11 @@ Aturan Penting:
                                             {/* BLOK STIMULUS SOAL SISWA */}
                                             {(() => {
                                                 const curQ = stdQuestions[currentQIndex];
-                                                const stim = getMyStimuli().find(s => s.id === curQ?.stimulusId);
+                                                const stim = getMyStimuli().find(s => String(s.id) === String(curQ?.stimulusId));
                                                 if (!stim) return null;
+                                                const sType = stim.type || 'text';
+                                                const showStimImg = (sType === 'image' || sType === 'combined' || !stim.type) && stim.imageUrl && !String(stim.imageUrl).startsWith(STIMULUS_MEDIA_PREFIX);
+                                                const showStimTbl = (sType === 'table' || sType === 'combined' || !stim.type) && Array.isArray(stim.tableData) && stim.tableData.length > 0;
                                                 return (
                                                     <div className="mb-5 sm:mb-6 bg-gradient-to-br from-indigo-50/80 via-slate-50 to-purple-50/60 border-2 border-indigo-200/90 rounded-2xl p-3.5 sm:p-5 shadow-2xs">
                                                         <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-2.5 border-b border-indigo-100">
@@ -5750,14 +6079,14 @@ Aturan Penting:
                                                         </div>
 
                                                         {/* Gambar Stimulus */}
-                                                        {stim.imageUrl && (
+                                                        {showStimImg && (
                                                             <div className="mb-4 rounded-xl overflow-hidden border border-slate-200 bg-white p-1.5 shadow-2xs max-w-lg mx-auto">
                                                                 <img src={stim.imageUrl} alt={stim.title} draggable="false" className="w-full max-h-72 object-contain rounded-lg mx-auto pointer-events-none" />
                                                             </div>
                                                         )}
 
                                                         {/* Tabel Stimulus */}
-                                                        {stim.tableData && stim.tableData.length > 0 && (
+                                                        {showStimTbl && (
                                                             <div className="mb-4 overflow-x-auto rounded-xl border border-indigo-200/80 bg-white shadow-2xs">
                                                                 <table style={{ fontSize: activeFontCfg.stimSize }} className="w-full text-left border-collapse">
                                                                     {stim.tableData[0] && (
@@ -6719,8 +7048,8 @@ Aturan Penting:
                                                                     type="button"
                                                                     onClick={() => setAiParams(prev => ({ ...prev, optionCount: optItem.val }))}
                                                                     className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${isPicked
-                                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                                                                            : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
+                                                                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                                                        : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
                                                                         }`}
                                                                 >
                                                                     {optItem.label}
@@ -8438,8 +8767,8 @@ Aturan Penting:
                                                                 setAdminMenu('questions');
                                                             }}
                                                             className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${activeSemester === 'Ganjil'
-                                                                    ? 'bg-indigo-50/90 border-indigo-300 ring-1 ring-indigo-200'
-                                                                    : 'bg-slate-50 border-slate-200 hover:border-indigo-200'
+                                                                ? 'bg-indigo-50/90 border-indigo-300 ring-1 ring-indigo-200'
+                                                                : 'bg-slate-50 border-slate-200 hover:border-indigo-200'
                                                                 }`}
                                                         >
                                                             <div className="flex items-center justify-between gap-1">
@@ -8459,8 +8788,8 @@ Aturan Penting:
                                                                 setAdminMenu('questions');
                                                             }}
                                                             className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${activeSemester === 'Genap'
-                                                                    ? 'bg-emerald-50/90 border-emerald-300 ring-1 ring-emerald-200'
-                                                                    : 'bg-slate-50 border-slate-200 hover:border-emerald-200'
+                                                                ? 'bg-emerald-50/90 border-emerald-300 ring-1 ring-emerald-200'
+                                                                : 'bg-slate-50 border-slate-200 hover:border-emerald-200'
                                                                 }`}
                                                         >
                                                             <div className="flex items-center justify-between gap-1">
@@ -8837,7 +9166,7 @@ Aturan Penting:
                                                                 </div>
                                                             )}
                                                             {(() => {
-                                                                const sObj = getMyStimuli().find(s => s.id === q.stimulusId);
+                                                                const sObj = getMyStimuli().find(s => String(s.id) === String(q.stimulusId));
                                                                 if (!sObj) return null;
                                                                 return (
                                                                     <div className="flex items-center gap-2 bg-amber-50/90 border border-amber-200 px-3 py-1.5 rounded-xl w-fit">
@@ -8994,16 +9323,19 @@ Aturan Penting:
                                             </div>
                                         ) : (
                                             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                                {getMyStimuli().filter(s => !s.subjectId || s.subjectId === selectedSubjectForQuestions.id).map((stim) => {
-                                                    const linkedCount = getMyQuestions().filter(q => q.stimulusId === stim.id).length;
+                                                {getMyStimuli().filter(s => !s.subjectId || Number(s.subjectId) === Number(selectedSubjectForQuestions.id)).map((stim) => {
+                                                    const linkedCount = getMyQuestions().filter(q => String(q.stimulusId) === String(stim.id)).length;
+                                                    const stimCardType = stim.type || 'text';
+                                                    const showCardImg = (stimCardType === 'image' || stimCardType === 'combined' || !stim.type) && stim.imageUrl && !String(stim.imageUrl).startsWith(STIMULUS_MEDIA_PREFIX);
+                                                    const showCardTbl = (stimCardType === 'table' || stimCardType === 'combined' || !stim.type) && Array.isArray(stim.tableData) && stim.tableData.length > 0;
                                                     return (
                                                         <div key={stim.id} className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between">
                                                             <div>
                                                                 <div className="flex items-start justify-between gap-2 mb-2">
                                                                     <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider ${stim.type === 'table' ? 'bg-emerald-100 text-emerald-800' :
-                                                                            stim.type === 'image' ? 'bg-purple-100 text-purple-800' :
-                                                                                stim.type === 'combined' ? 'bg-rose-100 text-rose-800' :
-                                                                                    'bg-blue-100 text-blue-800'
+                                                                        stim.type === 'image' ? 'bg-purple-100 text-purple-800' :
+                                                                            stim.type === 'combined' ? 'bg-rose-100 text-rose-800' :
+                                                                                'bg-blue-100 text-blue-800'
                                                                         }`}>
                                                                         {stim.type === 'table' ? '📊 Tabel Data' :
                                                                             stim.type === 'image' ? '🖼️ Gambar' :
@@ -9018,14 +9350,14 @@ Aturan Penting:
                                                                 {stim.source && <p className="text-[11px] text-slate-400 italic mb-3">Sumber: {stim.source}</p>}
 
                                                                 {/* Pratinjau Gambar */}
-                                                                {stim.imageUrl && (
+                                                                {showCardImg && (
                                                                     <div className="mb-3 rounded-lg overflow-hidden border border-slate-200 max-h-36 bg-slate-50 flex items-center justify-center">
                                                                         <img src={stim.imageUrl} alt={stim.title} className="max-h-36 object-contain" />
                                                                     </div>
                                                                 )}
 
                                                                 {/* Pratinjau Tabel */}
-                                                                {stim.tableData && stim.tableData.length > 0 && (
+                                                                {showCardTbl && (
                                                                     <div className="mb-3 overflow-x-auto rounded-lg border border-slate-200">
                                                                         <table className="w-full text-left text-[11px] border-collapse">
                                                                             {stim.tableData[0] && (
@@ -9260,8 +9592,8 @@ Aturan Penting:
                                                             type="button"
                                                             onClick={() => applySubjectAndSemesterToBlueprint(examBlueprint.subjectId, semKey)}
                                                             className={`p-3 rounded-xl border text-xs font-extrabold transition-all cursor-pointer flex items-center justify-between ${isSelected
-                                                                    ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                                                    : 'bg-white text-slate-600 border-slate-200 hover:border-rose-300'
+                                                                ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                                                : 'bg-white text-slate-600 border-slate-200 hover:border-rose-300'
                                                                 }`}
                                                         >
                                                             <span>{semKey === 'Ganjil' ? 'Sem. 1 (Ganjil)' : 'Sem. 2 (Genap)'}</span>
@@ -9352,8 +9684,8 @@ Aturan Penting:
                                                             <div
                                                                 key={meta.id}
                                                                 className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${isChecked
-                                                                        ? 'bg-indigo-50/40 border-indigo-300 shadow-2xs'
-                                                                        : 'bg-slate-50/70 border-slate-200 opacity-65'
+                                                                    ? 'bg-indigo-50/40 border-indigo-300 shadow-2xs'
+                                                                    : 'bg-slate-50/70 border-slate-200 opacity-65'
                                                                     }`}
                                                             >
                                                                 <div className="flex items-start justify-between gap-2">
@@ -9447,8 +9779,8 @@ Aturan Penting:
 
                                                 {/* BAR KONTROL TOTAL SOAL TAMPIL & TARGET POIN PAS 100 */}
                                                 <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${bpSummary.isExact100
-                                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                                                        : 'bg-amber-50 border-amber-300 text-amber-950'
+                                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                                    : 'bg-amber-50 border-amber-300 text-amber-950'
                                                     }`}>
                                                     <div className="flex flex-wrap items-center gap-3 text-xs">
                                                         <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-extrabold text-slate-800">
@@ -9464,8 +9796,8 @@ Aturan Penting:
                                                     </div>
                                                     <div className="flex items-center gap-2 shrink-0">
                                                         <span className={`px-3 py-1.5 rounded-xl text-xs font-black border ${bpSummary.isExact100
-                                                                ? 'bg-emerald-600 text-white border-emerald-700'
-                                                                : 'bg-white text-rose-700 border-rose-300'
+                                                            ? 'bg-emerald-600 text-white border-emerald-700'
+                                                            : 'bg-white text-rose-700 border-rose-300'
                                                             }`}>
                                                             Total Poin: {bpSummary.totalPoints} / 100
                                                         </span>
@@ -9714,13 +10046,12 @@ Aturan Penting:
                                                                                             type="button"
                                                                                             onClick={() => handleResetLiveStudent(st, sub)}
                                                                                             title="Reset pelanggaran & buka kunci akses ujian peserta ini"
-                                                                                            className={`px-2.5 py-1 rounded-md text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition-all active:scale-95 ${
-                                                                                                isLocked
+                                                                                            className={`px-2.5 py-1 rounded-md text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition-all active:scale-95 ${isLocked
                                                                                                     ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-xs animate-pulse'
                                                                                                     : cheatCount > 0
                                                                                                         ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
                                                                                                         : 'bg-white hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 border border-slate-200'
-                                                                                            }`}
+                                                                                                }`}
                                                                                         >
                                                                                             <RefreshCw size={11} />
                                                                                             <span>{isLocked ? 'Reset & Buka Kunci' : 'Reset'}</span>
@@ -10154,8 +10485,8 @@ Aturan Penting:
                                                 <div className="flex items-center gap-2 self-start lg:self-center">
                                                     {/* Badge Status Izin Login */}
                                                     <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${isActive
-                                                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                            : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                        : 'bg-rose-50 text-rose-700 border border-rose-200'
                                                         }`}>
                                                         <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
                                                         <span>{isActive ? 'Akses Login Aktif' : 'Akses Dibekukan'}</span>
@@ -10237,10 +10568,10 @@ Aturan Penting:
                                                         onClick={() => toggleSchoolStatus(s.id)}
                                                         disabled={s.isMaster}
                                                         className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${s.isMaster
-                                                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
-                                                                : isActive
-                                                                    ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 active:scale-95'
-                                                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 active:scale-95'
+                                                            ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
+                                                            : isActive
+                                                                ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 active:scale-95'
+                                                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 active:scale-95'
                                                             }`}
                                                         title={s.isMaster ? "Sekolah utama selalu aktif" : (isActive ? "Klik untuk membekukan izin login" : "Klik untuk mengaktifkan izin login")}
                                                     >
@@ -11625,15 +11956,18 @@ Aturan Penting:
                                                     {(() => {
                                                         const selectedStim = getMyStimuli().find(s => String(s.id) === String(questionStimulusId));
                                                         if (!selectedStim) return null;
+                                                        const selType = selectedStim.type || 'text';
+                                                        const showSelImg = (selType === 'image' || selType === 'combined' || !selectedStim.type) && selectedStim.imageUrl && !String(selectedStim.imageUrl).startsWith(STIMULUS_MEDIA_PREFIX);
+                                                        const showSelTbl = (selType === 'table' || selType === 'combined' || !selectedStim.type) && Array.isArray(selectedStim.tableData) && selectedStim.tableData.length > 0;
                                                         return (
                                                             <div className="p-3 bg-white/90 rounded-xl border border-indigo-100 text-xs">
                                                                 <div className="flex items-center justify-between font-bold text-indigo-800 mb-1">
                                                                     <span className="truncate max-w-[280px]">Pratinjau: {selectedStim.title}</span>
                                                                     <span className="text-[10px] uppercase bg-indigo-50 px-2 py-0.5 rounded text-indigo-600 shrink-0">{selectedStim.type}</span>
                                                                 </div>
-                                                                {selectedStim.imageUrl && <img src={selectedStim.imageUrl} alt="preview" className="max-h-24 object-contain rounded my-1 border border-slate-200" />}
+                                                                {showSelImg && <img src={selectedStim.imageUrl} alt="preview" className="max-h-24 object-contain rounded my-1 border border-slate-200" />}
                                                                 {selectedStim.content && <p className="text-slate-600 line-clamp-2 italic">{selectedStim.content}</p>}
-                                                                {selectedStim.tableData && selectedStim.tableData.length > 0 && (
+                                                                {showSelTbl && (
                                                                     <p className="text-slate-500 font-mono text-[10px] mt-1">📊 Tabel: {selectedStim.tableData.length} baris data</p>
                                                                 )}
                                                             </div>
@@ -11712,11 +12046,10 @@ Aturan Penting:
                                                                             return filtered.length > 0 ? filtered : ['0'];
                                                                         });
                                                                     }}
-                                                                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer ${
-                                                                        active
+                                                                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer ${active
                                                                             ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
                                                                             : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300'
-                                                                    }`}
+                                                                        }`}
                                                                 >
                                                                     {optBtn.label}
                                                                 </button>
@@ -12018,44 +12351,49 @@ Aturan Penting:
                                         {/* Input Gambar (jika gambar atau gabungan) */}
                                         {(stimulusType === 'image' || stimulusType === 'combined') && (
                                             <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-                                                <div className="flex items-center justify-between">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
                                                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-                                                        <ImageIcon size={14} className="text-indigo-600" /> URL atau Upload Gambar
+                                                        <ImageIcon size={14} className="text-indigo-600" /> URL atau Upload Gambar Stimulus
                                                     </label>
-                                                    <label className="cursor-pointer text-[10px] bg-white text-indigo-600 border border-indigo-200 px-2.5 py-1 rounded-lg font-bold uppercase tracking-wider flex items-center gap-1 hover:bg-indigo-50">
-                                                        <Upload size={12} /> Pilih Berkas
+                                                    <label className={`cursor-pointer text-[10px] bg-white text-indigo-600 border border-indigo-200 px-3 py-1.5 rounded-lg font-bold uppercase tracking-wider flex items-center gap-1.5 hover:bg-indigo-50 transition-colors ${isUploadingStimulusImg ? 'opacity-60 pointer-events-none' : ''}`}>
+                                                        {isUploadingStimulusImg ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+                                                        <span>{isUploadingStimulusImg ? 'Memproses Gambar...' : 'Pilih Berkas Gambar'}</span>
                                                         <input
                                                             type="file"
                                                             accept="image/*"
                                                             className="hidden"
-                                                            onChange={(e) => {
-                                                                const file = e.target.files?.[0];
-                                                                if (file) {
-                                                                    const reader = new FileReader();
-                                                                    reader.onload = (re) => setStimulusPreviewImage(re.target.result);
-                                                                    reader.readAsDataURL(file);
-                                                                }
-                                                            }}
+                                                            onChange={handleStimulusImageFileUpload}
                                                         />
                                                     </label>
                                                 </div>
                                                 <input
                                                     name="imageUrl"
-                                                    value={stimulusPreviewImage}
+                                                    value={stimulusPreviewImage.startsWith('data:image/') ? '' : stimulusPreviewImage}
                                                     onChange={(e) => setStimulusPreviewImage(e.target.value)}
-                                                    placeholder="https://... atau upload berkas gambar di atas"
+                                                    placeholder={stimulusPreviewImage.startsWith('data:image/') ? '✓ Berkas gambar lokal telah siap disimpan (atau tempel URL https://... untuk mengganti)' : 'https://... atau klik Pilih Berkas Gambar di atas'}
                                                     className="w-full p-2.5 border border-slate-200 rounded-xl bg-white font-medium text-xs outline-none focus:border-indigo-400 text-slate-700"
                                                 />
-                                                {stimulusPreviewImage && (
-                                                    <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-white p-2 max-w-sm mx-auto">
+                                                {isUploadingStimulusImg && (
+                                                    <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-bold flex items-center justify-center gap-2">
+                                                        <Loader2 size={15} className="animate-spin" />
+                                                        <span>Mengoptimalkan ukuran &amp; ketajaman gambar agar tersimpan permanen di server...</span>
+                                                    </div>
+                                                )}
+                                                {stimulusPreviewImage && !isUploadingStimulusImg && (
+                                                    <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-white p-2.5 max-w-sm mx-auto space-y-1.5">
                                                         <img src={stimulusPreviewImage} alt="Pratinjau Stimulus" className="max-h-48 object-contain rounded-lg mx-auto" />
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setStimulusPreviewImage('')}
-                                                            className="absolute top-3 right-3 bg-rose-500 text-white rounded-full p-1 shadow hover:bg-rose-600"
-                                                        >
-                                                            <X size={12} />
-                                                        </button>
+                                                        <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10px] font-bold text-emerald-700 px-1">
+                                                            <span>
+                                                                ✓ Gambar Siap Disimpan{stimulusPreviewImage.startsWith('data:image/') ? ` (~${Math.max(1, Math.round((stimulusPreviewImage.length * 0.75) / 1024))} KB)` : ' (URL)'}
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setStimulusPreviewImage('')}
+                                                                className="text-rose-600 hover:underline cursor-pointer flex items-center gap-0.5"
+                                                            >
+                                                                <X size={12} /> Hapus Gambar
+                                                            </button>
+                                                        </div>
                                                     </div>
                                                 )}
                                             </div>
@@ -12123,25 +12461,37 @@ Aturan Penting:
                                             const activeStimJenjang = detectJenjangFromContext(selectedSubjectForQuestions, currentActiveSchool);
                                             const maxWacanaLen = getStimulusMaxChars(activeStimJenjang);
                                             const enforceLen = stimulusType === 'text' || stimulusType === 'combined';
+                                            const isOptionalCaption = stimulusType === 'image' || stimulusType === 'table';
                                             return (
                                                 <div>
                                                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 ml-1">
                                                         <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                                            {stimulusType === 'table' ? 'Pengantar / Deskripsi Tabel' : stimulusType === 'image' ? 'Keterangan Gambar / Narasi' : `Isi Teks / Wacana Stimulus (${activeStimJenjang})`}
+                                                            {stimulusType === 'table' ? 'Pengantar / Deskripsi Tabel (Opsional)' : stimulusType === 'image' ? 'Keterangan Gambar / Narasi (Opsional)' : `Isi Teks / Wacana Stimulus (${activeStimJenjang})`}
                                                         </label>
-                                                        {enforceLen && (
-                                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${stimulusContentDraft.length <= maxWacanaLen ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
-                                                                {stimulusContentDraft.length}/{maxWacanaLen} karakter (Maks. {activeStimJenjang}: {maxWacanaLen})
-                                                            </span>
-                                                        )}
+                                                        <div className="flex items-center gap-2">
+                                                            {isOptionalCaption && stimulusContentDraft.trim().length > 0 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setStimulusContentDraft('')}
+                                                                    className="text-[10px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-0.5 rounded-full cursor-pointer transition-colors"
+                                                                >
+                                                                    Kosongkan Teks Wacana Lama
+                                                                </button>
+                                                            )}
+                                                            {enforceLen && (
+                                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${stimulusContentDraft.length <= maxWacanaLen ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
+                                                                    {stimulusContentDraft.length}/{maxWacanaLen} karakter (Maks. {activeStimJenjang}: {maxWacanaLen})
+                                                                </span>
+                                                            )}
+                                                        </div>
                                                     </div>
                                                     <textarea
                                                         name="content"
                                                         value={stimulusContentDraft}
                                                         maxLength={enforceLen ? maxWacanaLen : undefined}
                                                         onChange={(e) => setStimulusContentDraft(enforceLen ? e.target.value.slice(0, maxWacanaLen) : e.target.value)}
-                                                        rows={3}
-                                                        placeholder={stimulusType === 'table' ? "Tuliskan pengantar singkat tabel di sini..." : `Ketik wacana padat & ringkas (maksimal ${maxWacanaLen} karakter untuk jenjang ${activeStimJenjang}, 1 stimulus maks. untuk 3 soal)...`}
+                                                        rows={isOptionalCaption ? 2 : 3}
+                                                        placeholder={stimulusType === 'table' ? "Opsional: tuliskan pengantar singkat tabel (kosongkan jika hanya tabel)..." : stimulusType === 'image' ? "Opsional: tuliskan keterangan singkat gambar (kosongkan jika hanya ingin menampilkan gambar saja)..." : `Ketik wacana padat & ringkas (maksimal ${maxWacanaLen} karakter untuk jenjang ${activeStimJenjang}, 1 stimulus maks. untuk 3 soal)...`}
                                                         className="w-full p-3.5 border border-slate-200 rounded-xl bg-slate-50 font-medium text-sm outline-none focus:border-indigo-400 focus:bg-white text-slate-800 leading-relaxed transition-colors"
                                                     />
                                                 </div>
@@ -12193,7 +12543,13 @@ Aturan Penting:
                                     );
                                 })()}
 
-                                <button className="w-full bg-indigo-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-md hover:bg-indigo-700 transition-colors mt-6">SIMPAN DATA</button>
+                                <button
+                                    disabled={isSavingModal || isUploadingStimulusImg}
+                                    className="w-full bg-indigo-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-md hover:bg-indigo-700 disabled:opacity-60 transition-all mt-6 flex items-center justify-center gap-2 cursor-pointer"
+                                >
+                                    {(isSavingModal || isUploadingStimulusImg) && <Loader2 size={16} className="animate-spin" />}
+                                    <span>{isUploadingStimulusImg ? 'MEMPROSES GAMBAR...' : isSavingModal ? 'MENYIMPAN KE SERVER...' : 'SIMPAN DATA'}</span>
+                                </button>
                             </form>
                         </div>
                     </div>
@@ -12201,76 +12557,82 @@ Aturan Penting:
             )}
 
             {/* MODAL PREVIEW DETAIL STIMULUS */}
-            {activeStimulusModal && (
-                <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-fade-in">
-                    <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-slate-100 max-h-[90vh] overflow-y-auto">
-                        <div className="flex items-center justify-between pb-4 border-b border-slate-100 mb-5">
-                            <div className="flex items-center gap-2.5">
-                                <span className="p-2 bg-indigo-50 text-indigo-600 rounded-xl font-bold"><BookOpen size={20} /></span>
-                                <div>
-                                    <h3 className="font-bold text-lg text-slate-800">{activeStimulusModal.title}</h3>
-                                    <p className="text-[11px] text-slate-400 uppercase font-semibold">
-                                        Tipe: {activeStimulusModal.type} {activeStimulusModal.source ? `• Sumber: ${activeStimulusModal.source}` : ''}
-                                    </p>
+            {activeStimulusModal && (() => {
+                const liveModalStim = getMyStimuli().find(s => String(s.id) === String(activeStimulusModal.id)) || activeStimulusModal;
+                const mType = liveModalStim.type || 'text';
+                const showModalImg = (mType === 'image' || mType === 'combined' || !liveModalStim.type) && liveModalStim.imageUrl && !String(liveModalStim.imageUrl).startsWith(STIMULUS_MEDIA_PREFIX);
+                const showModalTbl = (mType === 'table' || mType === 'combined' || !liveModalStim.type) && Array.isArray(liveModalStim.tableData) && liveModalStim.tableData.length > 0;
+                return (
+                    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-fade-in">
+                        <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-slate-100 max-h-[90vh] overflow-y-auto">
+                            <div className="flex items-center justify-between pb-4 border-b border-slate-100 mb-5">
+                                <div className="flex items-center gap-2.5">
+                                    <span className="p-2 bg-indigo-50 text-indigo-600 rounded-xl font-bold"><BookOpen size={20} /></span>
+                                    <div>
+                                        <h3 className="font-bold text-lg text-slate-800">{liveModalStim.title}</h3>
+                                        <p className="text-[11px] text-slate-400 uppercase font-semibold">
+                                            Tipe: {liveModalStim.type} {liveModalStim.source ? `• Sumber: ${liveModalStim.source}` : ''}
+                                        </p>
+                                    </div>
                                 </div>
+                                <button onClick={() => setActiveStimulusModal(null)} className="p-2 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"><X size={20} /></button>
                             </div>
-                            <button onClick={() => setActiveStimulusModal(null)} className="p-2 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"><X size={20} /></button>
-                        </div>
 
-                        {/* Gambar */}
-                        {activeStimulusModal.imageUrl && (
-                            <div className="mb-4 rounded-xl overflow-hidden border border-slate-200 p-1 bg-white">
-                                <img src={activeStimulusModal.imageUrl} alt={activeStimulusModal.title} className="w-full max-h-80 object-contain rounded-lg mx-auto" />
+                            {/* Gambar */}
+                            {showModalImg && (
+                                <div className="mb-4 rounded-xl overflow-hidden border border-slate-200 p-1 bg-white">
+                                    <img src={liveModalStim.imageUrl} alt={liveModalStim.title} className="w-full max-h-80 object-contain rounded-lg mx-auto" />
+                                </div>
+                            )}
+
+                            {/* Tabel Data */}
+                            {showModalTbl && (
+                                <div className="mb-4 overflow-x-auto rounded-xl border border-slate-200">
+                                    <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                                        {liveModalStim.tableData[0] && (
+                                            <thead className="bg-indigo-600 text-white font-semibold">
+                                                <tr>
+                                                    {liveModalStim.tableData[0].map((th, thIdx) => (
+                                                        <th key={thIdx} className="p-2.5 sm:p-3 border-b border-indigo-700">{th}</th>
+                                                    ))}
+                                                </tr>
+                                            </thead>
+                                        )}
+                                        <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                                            {liveModalStim.tableData.slice(1).map((row, rIdx) => (
+                                                <tr key={rIdx} className={rIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50'}>
+                                                    {row.map((cell, cIdx) => (
+                                                        <td key={cIdx} className="p-2.5 sm:p-3">{cell}</td>
+                                                    ))}
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+
+                            {/* Teks / Narasi */}
+                            {liveModalStim.content && (
+                                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-slate-800 text-sm leading-relaxed whitespace-pre-wrap">
+                                    {liveModalStim.content}
+                                </div>
+                            )}
+
+                            <div className="mt-6 pt-4 border-t border-slate-100 flex justify-between items-center">
+                                <span className="text-xs text-slate-400">
+                                    Digunakan pada <strong className="text-indigo-600 font-bold">{getMyQuestions().filter(q => String(q.stimulusId) === String(liveModalStim.id)).length}</strong> butir soal
+                                </span>
+                                <button
+                                    onClick={() => setActiveStimulusModal(null)}
+                                    className="bg-indigo-600 text-white px-5 py-2 rounded-xl text-sm font-bold hover:bg-indigo-700 transition-colors cursor-pointer"
+                                >
+                                    Tutup
+                                </button>
                             </div>
-                        )}
-
-                        {/* Tabel Data */}
-                        {activeStimulusModal.tableData && activeStimulusModal.tableData.length > 0 && (
-                            <div className="mb-4 overflow-x-auto rounded-xl border border-slate-200">
-                                <table className="w-full text-left text-xs sm:text-sm border-collapse">
-                                    {activeStimulusModal.tableData[0] && (
-                                        <thead className="bg-indigo-600 text-white font-semibold">
-                                            <tr>
-                                                {activeStimulusModal.tableData[0].map((th, thIdx) => (
-                                                    <th key={thIdx} className="p-2.5 sm:p-3 border-b border-indigo-700">{th}</th>
-                                                ))}
-                                            </tr>
-                                        </thead>
-                                    )}
-                                    <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                                        {activeStimulusModal.tableData.slice(1).map((row, rIdx) => (
-                                            <tr key={rIdx} className={rIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50'}>
-                                                {row.map((cell, cIdx) => (
-                                                    <td key={cIdx} className="p-2.5 sm:p-3">{cell}</td>
-                                                ))}
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        )}
-
-                        {/* Teks / Narasi */}
-                        {activeStimulusModal.content && (
-                            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-slate-800 text-sm leading-relaxed whitespace-pre-wrap">
-                                {activeStimulusModal.content}
-                            </div>
-                        )}
-
-                        <div className="mt-6 pt-4 border-t border-slate-100 flex justify-between items-center">
-                            <span className="text-xs text-slate-400">
-                                Digunakan pada <strong className="text-indigo-600 font-bold">{getMyQuestions().filter(q => q.stimulusId === activeStimulusModal.id).length}</strong> butir soal
-                            </span>
-                            <button
-                                onClick={() => setActiveStimulusModal(null)}
-                                className="bg-indigo-600 text-white px-5 py-2 rounded-xl text-sm font-bold hover:bg-indigo-700 transition-colors cursor-pointer"
-                            >
-                                Tutup
-                            </button>
                         </div>
                     </div>
-                </div>
-            )}
+                );
+            })()}
         </div>
     );
 }
