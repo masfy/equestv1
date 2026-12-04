@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { db } from './firebase';
-import { collection, doc, onSnapshot, setDoc, deleteDoc, getDocs, updateDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, setDoc, deleteDoc, getDocs, updateDoc, runTransaction, deleteField } from 'firebase/firestore';
 import { aiService, DEFAULT_AI_MODEL, sanitizeModelId, parseAiJsonArray, normalizeExtractedQuestions, enforceExactOptionCount } from './services/aiService';
 import PwaInstallPrompt from './components/PwaInstallPrompt';
 import QrScannerModal, { StudentQrImage } from './components/QrScannerModal';
@@ -1559,6 +1559,8 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
     const [studentStep, setStudentStep] = useState('token');
     const [studentScore, setStudentScore] = useState(0);
+    const [resultSyncState, setResultSyncState] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'retrying'
+    const [lastSubmittedRecord, setLastSubmittedRecord] = useState(null);
     const [currentExamSubject, setCurrentExamSubject] = useState(null);
     const [examAnswers, setExamAnswers] = useState({});
     const [currentQIndex, setCurrentQIndex] = useState(0);
@@ -1566,6 +1568,9 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [shuffledExamQuestions, setShuffledExamQuestions] = useState([]);
     const [qrScannerOpen, setQrScannerOpen] = useState(false);
     const examFinishHandlerRef = useRef(null);
+    const examSubmittingGuardRef = useRef(false);
+    const currentAttemptStartedAtRef = useRef(0);
+    const isFlushingPendingRef = useRef(false);
     const examScrollContainerRef = useRef(null);
     const wakeLockSentinelRef = useRef(null);
 
@@ -1945,12 +1950,220 @@ export default function App({ defaultLogin = 'student', onBack }) {
         showToast(`Model AI aktif diubah ke ${modelId}`, "success");
     };
 
+    const PENDING_SUBMISSIONS_STORAGE_KEY = 'equest_pending_submissions_v1';
+
+    const readPendingSubmissionsQueue = () => {
+        try {
+            const raw = localStorage.getItem(PENDING_SUBMISSIONS_STORAGE_KEY);
+            if (!raw) return [];
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+        } catch (_) {
+            return [];
+        }
+    };
+
+    const writePendingSubmissionsQueue = (queueList = []) => {
+        try {
+            if (!Array.isArray(queueList) || queueList.length === 0) {
+                localStorage.removeItem(PENDING_SUBMISSIONS_STORAGE_KEY);
+            } else {
+                localStorage.setItem(PENDING_SUBMISSIONS_STORAGE_KEY, JSON.stringify(queueList));
+            }
+        } catch (e) {
+            console.error('Gagal menyimpan antrean lokal nilai:', e);
+        }
+    };
+
+    const enqueuePendingSubmission = (record) => {
+        if (!record?.submissionUid) return;
+        const curr = readPendingSubmissionsQueue();
+        const existsIdx = curr.findIndex(item => item.submissionUid === record.submissionUid);
+        if (existsIdx >= 0) {
+            curr[existsIdx] = record;
+        } else {
+            curr.push(record);
+        }
+        writePendingSubmissionsQueue(curr);
+    };
+
+    const dequeuePendingSubmission = (submissionUid) => {
+        if (!submissionUid) return;
+        const curr = readPendingSubmissionsQueue();
+        const next = curr.filter(item => item.submissionUid !== submissionUid);
+        writePendingSubmissionsQueue(next);
+    };
+
+    /**
+     * Pembaruan status live siswa secara ATOMIK per ID peserta (`{ merge: true }`),
+     * sehingga perangkat satu siswa TIDAK PERNAH menimpa status siswa lain menjadi Offline/Mengerjakan.
+     */
+    const upsertLiveStatusEntries = async (entriesMap = {}) => {
+        const ids = Object.keys(entriesMap || {});
+        if (ids.length === 0) return;
+
+        const normalizedPatch = {};
+        ids.forEach((sid) => {
+            const raw = entriesMap[sid] || {};
+            const isLocked = Boolean(raw.locked);
+            normalizedPatch[sid] = {
+                status: raw.status || 'Offline',
+                cheat: Boolean(raw.cheat),
+                cheatCount: Number(raw.cheatCount) || 0,
+                locked: isLocked,
+                lockedSubjectId: isLocked ? (raw.lockedSubjectId ?? null) : null,
+                lockedSubjectName: isLocked ? (raw.lockedSubjectName || '') : '',
+                subjectId: raw.subjectId ?? null,
+                sessionId: raw.sessionId ?? null,
+                startedAt: raw.startedAt ?? null,
+                resetAt: raw.resetAt ?? null,
+                finishedAt: raw.finishedAt ?? null,
+                score: raw.score ?? null,
+                time: raw.time || Date.now()
+            };
+        });
+
+        setLiveStatus(prev => ({ ...prev, ...normalizedPatch }));
+
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+                await setDoc(doc(db, 'liveStatus', 'data'), { data: normalizedPatch }, { merge: true });
+                return;
+            } catch (err) {
+                if (attempt === 2) {
+                    console.error('Gagal memperbarui liveStatus peserta:', err);
+                } else {
+                    await new Promise(res => setTimeout(res, 600 * (attempt + 1)));
+                }
+            }
+        }
+    };
+
+    const removeLiveStatusEntry = async (studentId) => {
+        if (studentId === undefined || studentId === null) return;
+        const key = String(studentId);
+        setLiveStatus(prev => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+        });
+        try {
+            await setDoc(doc(db, 'liveStatus', 'data'), { data: { [key]: deleteField() } }, { merge: true });
+        } catch (err) {
+            console.error('Gagal menghapus liveStatus peserta:', err);
+        }
+    };
+
+    /**
+     * Transaksi Atomik Firestore untuk `results/data` agar pengiriman nilai serentak
+     * oleh puluhan/ratusan siswa secara bersamaan TIDAK PERNAH saling menimpa (Zero Data Loss).
+     */
+    const mutateResultsAtomically = async (mutatorFn) => {
+        const resultsRef = doc(db, 'results', 'data');
+        let committedList = null;
+        await runTransaction(db, async (transaction) => {
+            const snap = await transaction.get(resultsRef);
+            const serverList = snap.exists() && Array.isArray(snap.data()?.data)
+                ? [...snap.data().data]
+                : [];
+            const updatedList = mutatorFn(serverList);
+            committedList = Array.isArray(updatedList) ? updatedList : serverList;
+            transaction.set(resultsRef, { data: committedList });
+        });
+        if (Array.isArray(committedList)) {
+            setCachedData('results', committedList);
+            setResults(committedList);
+        }
+        return committedList;
+    };
+
+    const commitResultRecordToServer = async (record) => {
+        if (!record) return false;
+        const uid = record.submissionUid || `sub_${record.studentId}_${record.id}`;
+
+        await mutateResultsAtomically((serverList) => {
+            const existingIdx = serverList.findIndex(r =>
+                (r?.submissionUid && r.submissionUid === uid) ||
+                (Number(r?.id) === Number(record.id) && String(r?.studentId) === String(record.studentId))
+            );
+            if (existingIdx >= 0) {
+                const copy = [...serverList];
+                copy[existingIdx] = {
+                    ...copy[existingIdx],
+                    ...record,
+                    id: copy[existingIdx].id,
+                    verified: copy[existingIdx].verified ?? record.verified
+                };
+                return copy;
+            }
+            const usedIds = new Set(serverList.map(r => Number(r?.id)));
+            let safeId = Number(record.id) || Date.now();
+            while (usedIds.has(safeId)) {
+                safeId += 1;
+            }
+            return [...serverList, { ...record, id: safeId, submissionUid: uid }];
+        });
+
+        // Cadangan dokumen individual jika aturan Firestore mengizinkan koleksi tambahan
+        try {
+            await setDoc(doc(db, 'exam_submissions', uid), { ...record, submissionUid: uid });
+        } catch (_) {
+            // Abaikan dengan aman apabila aturan keamanan Firestore membatasi nama koleksi baru
+        }
+
+        await upsertLiveStatusEntries({
+            [record.studentId]: {
+                status: 'Selesai',
+                cheat: false,
+                cheatCount: 0,
+                locked: false,
+                subjectId: record.subjectId || null,
+                sessionId: record.sessionId || null,
+                finishedAt: record.submittedTimestamp || Date.now(),
+                score: record.score,
+                time: Date.now()
+            }
+        });
+
+        dequeuePendingSubmission(uid);
+        return true;
+    };
+
+    const flushPendingExamSubmissions = async () => {
+        if (isFlushingPendingRef.current) return;
+        const queue = readPendingSubmissionsQueue();
+        if (queue.length === 0) return;
+
+        isFlushingPendingRef.current = true;
+        try {
+            for (const pendingItem of queue) {
+                try {
+                    await commitResultRecordToServer(pendingItem);
+                    if (lastSubmittedRecord?.submissionUid === pendingItem.submissionUid) {
+                        setResultSyncState('synced');
+                    }
+                } catch (err) {
+                    console.warn('Antrean pengiriman nilai tertunda, akan dicoba ulang otomatis:', err?.message || err);
+                    if (lastSubmittedRecord?.submissionUid === pendingItem.submissionUid) {
+                        setResultSyncState('retrying');
+                    }
+                }
+            }
+        } finally {
+            isFlushingPendingRef.current = false;
+        }
+    };
+
     const updateGlobalState = async (updates) => {
         try {
             const keys = Object.keys(updates);
             for (let key of keys) {
                 let payload = updates[key];
                 setCachedData(key, payload);
+                if (key === 'liveStatus' && payload && typeof payload === 'object') {
+                    await setDoc(doc(db, 'liveStatus', 'data'), { data: payload }, { merge: true });
+                    continue;
+                }
                 // Firestore menolak nested array langsung; lakukan serialisasi JSON aman jika key === 'stimuli'
                 if (key === 'stimuli' && Array.isArray(payload)) {
                     payload = payload.map(s => ({
@@ -2026,7 +2239,17 @@ export default function App({ defaultLogin = 'student', onBack }) {
                                 data = { ...EMPTY_SCHOOL_FALLBACK, ...data };
                             }
                         }
-                        const finalData = data !== undefined && data !== null ? data : init;
+                        let finalData = data !== undefined && data !== null ? data : init;
+                        if (key === 'results' && Array.isArray(finalData)) {
+                            const pendingLocal = readPendingSubmissionsQueue();
+                            if (pendingLocal.length > 0) {
+                                const serverUids = new Set(finalData.map(r => r?.submissionUid).filter(Boolean));
+                                const missingLocal = pendingLocal.filter(p => p?.submissionUid && !serverUids.has(p.submissionUid));
+                                if (missingLocal.length > 0) {
+                                    finalData = [...finalData, ...missingLocal];
+                                }
+                            }
+                        }
                         setCachedData(key, finalData);
                         setter(finalData);
                     } else {
@@ -2052,6 +2275,53 @@ export default function App({ defaultLogin = 'student', onBack }) {
             unsubs.forEach(unsub => unsub());
         };
     }, []);
+
+    // Auto-Flush Antrean Pengiriman Nilai yang Tertunda (jika sinyal HP sempat putus saat klik Selesai)
+    useEffect(() => {
+        if (!dbLoaded) return undefined;
+        flushPendingExamSubmissions();
+
+        const handleOnlineFlush = () => {
+            flushPendingExamSubmissions();
+        };
+        window.addEventListener('online', handleOnlineFlush);
+        const retryInterval = setInterval(() => {
+            if (readPendingSubmissionsQueue().length > 0) {
+                flushPendingExamSubmissions();
+            }
+        }, 7000);
+
+        return () => {
+            window.removeEventListener('online', handleOnlineFlush);
+            clearInterval(retryInterval);
+        };
+    }, [dbLoaded, lastSubmittedRecord?.submissionUid]);
+
+    // Heartbeat Status Live Ujian (setiap 20 detik) agar jika sinyal awal siswa sempat terputus,
+    // status di Pusat Ujian Pengawas otomatis pulih ke "Mengerjakan" dan tidak tertahan "Offline"
+    useEffect(() => {
+        if (role !== 'student' || studentStep !== 'exam' || !currentUser?.id) return undefined;
+        const hbInterval = setInterval(() => {
+            if (examSubmittingGuardRef.current) return;
+            const curItem = liveStatus?.[currentUser.id] || {};
+            if (curItem.locked) return;
+            upsertLiveStatusEntries({
+                [currentUser.id]: {
+                    ...curItem,
+                    status: curItem.cheat && curItem.status === 'Mencontek' ? 'Mencontek' : 'Mengerjakan',
+                    cheat: Boolean(curItem.cheat),
+                    cheatCount: Math.max(examViolationCount, Number(curItem.cheatCount) || 0),
+                    locked: false,
+                    subjectId: currentExamSubject?.id || curItem.subjectId || null,
+                    sessionId: currentExamSubject?.sessionId || curItem.sessionId || null,
+                    startedAt: currentAttemptStartedAtRef.current || curItem.startedAt || Date.now(),
+                    time: Date.now()
+                }
+            });
+        }, 20000);
+
+        return () => clearInterval(hbInterval);
+    }, [role, studentStep, currentUser?.id, currentExamSubject?.id, currentExamSubject?.sessionId, examViolationCount]);
 
     // Sistem Proteksi Ruang Ujian Siswa: Anti-Pindah Aplikasi, Anti-Tombol Kembali HP, Anti-Screenshot, Wake Lock & Sembunyikan Notifikasi
     useEffect(() => {
@@ -2083,6 +2353,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         let localStrikeCount = Math.max(examViolationCount, Number(liveStatus?.[currentUser.id]?.cheatCount) || 0);
 
         const flagExamLeave = (reasonText, countViolation = true) => {
+            if (examSubmittingGuardRef.current) return;
             const now = Date.now();
             if (now - lastLeaveFlagAt < 1200) return;
             lastLeaveFlagAt = now;
@@ -2109,23 +2380,18 @@ export default function App({ defaultLogin = 'student', onBack }) {
                         }
                     } catch (_) { }
 
-                    setLiveStatus(prev => {
-                        const newStatus = {
-                            ...prev,
-                            [currentUser.id]: {
-                                status: 'Terkunci (3x Curang)',
-                                cheat: true,
-                                cheatCount: nextCount,
-                                locked: true,
-                                lockedSubjectId: currentExamSubject?.id || null,
-                                lockedSubjectName: currentExamSubject?.name || '',
-                                subjectId: currentExamSubject?.id || null,
-                                sessionId: currentExamSubject?.sessionId || null,
-                                time: now
-                            }
-                        };
-                        updateGlobalState({ liveStatus: newStatus });
-                        return newStatus;
+                    upsertLiveStatusEntries({
+                        [currentUser.id]: {
+                            status: 'Terkunci (3x Curang)',
+                            cheat: true,
+                            cheatCount: nextCount,
+                            locked: true,
+                            lockedSubjectId: currentExamSubject?.id || null,
+                            lockedSubjectName: currentExamSubject?.name || '',
+                            subjectId: currentExamSubject?.id || null,
+                            sessionId: currentExamSubject?.sessionId || null,
+                            time: now
+                        }
                     });
 
                     setExamSecurityWarning(null);
@@ -2143,21 +2409,17 @@ export default function App({ defaultLogin = 'student', onBack }) {
                     reason: `${reasonText} Jika terdeteksi melanggar hingga ${MAX_CHEAT_VIOLATIONS} kali, akun Anda akan otomatis dikeluarkan & dikunci dari ujian!`,
                     count: nextCount
                 });
-                setLiveStatus(prev => {
-                    const newStatus = {
-                        ...prev,
-                        [currentUser.id]: {
-                            status: 'Mencontek',
-                            cheat: true,
-                            cheatCount: nextCount,
-                            locked: false,
-                            subjectId: currentExamSubject?.id || null,
-                            sessionId: currentExamSubject?.sessionId || null,
-                            time: now
-                        }
-                    };
-                    updateGlobalState({ liveStatus: newStatus });
-                    return newStatus;
+                upsertLiveStatusEntries({
+                    [currentUser.id]: {
+                        status: 'Mencontek',
+                        cheat: true,
+                        cheatCount: nextCount,
+                        locked: false,
+                        subjectId: currentExamSubject?.id || null,
+                        sessionId: currentExamSubject?.sessionId || null,
+                        startedAt: currentAttemptStartedAtRef.current || liveStatus?.[currentUser.id]?.startedAt || now,
+                        time: now
+                    }
                 });
             } else {
                 setExamSecurityWarning(prev => ({
@@ -2184,6 +2446,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         let isCurrentlyAway = false;
 
         const handleVisibilityChange = () => {
+            if (examSubmittingGuardRef.current) return;
             if (document.visibilityState === 'hidden') {
                 setIsExamObscured(true);
                 if (!isCurrentlyAway) {
@@ -2194,29 +2457,27 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 isCurrentlyAway = false;
                 setIsExamObscured(false);
                 requestExamWakeLock();
-                setLiveStatus(prev => {
-                    const prevItem = prev[currentUser.id] || {};
-                    if (prevItem.locked) return prev;
-                    const newStatus = {
-                        ...prev,
+                const prevItem = liveStatus?.[currentUser.id] || {};
+                if (!prevItem.locked && !examSubmittingGuardRef.current) {
+                    upsertLiveStatusEntries({
                         [currentUser.id]: {
                             ...prevItem,
                             status: 'Mengerjakan',
-                            cheat: Boolean(prevItem.cheat),
-                            cheatCount: Number(prevItem.cheatCount) || 0,
+                            cheat: Boolean(prevItem.cheat || localStrikeCount > 0),
+                            cheatCount: Math.max(localStrikeCount, Number(prevItem.cheatCount) || 0),
                             locked: false,
                             subjectId: currentExamSubject?.id || prevItem.subjectId || null,
                             sessionId: currentExamSubject?.sessionId || prevItem.sessionId || null,
+                            startedAt: currentAttemptStartedAtRef.current || prevItem.startedAt || Date.now(),
                             time: Date.now()
                         }
-                    };
-                    updateGlobalState({ liveStatus: newStatus });
-                    return newStatus;
-                });
+                    });
+                }
             }
         };
 
         const handleWindowBlur = () => {
+            if (examSubmittingGuardRef.current) return;
             setIsExamObscured(true);
             if (!isCurrentlyAway) {
                 isCurrentlyAway = true;
@@ -2225,28 +2486,26 @@ export default function App({ defaultLogin = 'student', onBack }) {
         };
 
         const handleWindowFocus = () => {
+            if (examSubmittingGuardRef.current) return;
             isCurrentlyAway = false;
             setIsExamObscured(false);
             requestExamWakeLock();
-            setLiveStatus(prev => {
-                const prevItem = prev[currentUser.id] || {};
-                if (prevItem.locked) return prev;
-                const newStatus = {
-                    ...prev,
+            const prevItem = liveStatus?.[currentUser.id] || {};
+            if (!prevItem.locked && !examSubmittingGuardRef.current) {
+                upsertLiveStatusEntries({
                     [currentUser.id]: {
                         ...prevItem,
                         status: 'Mengerjakan',
-                        cheat: Boolean(prevItem.cheat),
-                        cheatCount: Number(prevItem.cheatCount) || 0,
+                        cheat: Boolean(prevItem.cheat || localStrikeCount > 0),
+                        cheatCount: Math.max(localStrikeCount, Number(prevItem.cheatCount) || 0),
                         locked: false,
                         subjectId: currentExamSubject?.id || prevItem.subjectId || null,
                         sessionId: currentExamSubject?.sessionId || prevItem.sessionId || null,
+                        startedAt: currentAttemptStartedAtRef.current || prevItem.startedAt || Date.now(),
                         time: Date.now()
                     }
-                };
-                updateGlobalState({ liveStatus: newStatus });
-                return newStatus;
-            });
+                });
+            }
         };
 
         const handleKeyGuard = (e) => {
@@ -3105,31 +3364,35 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 allowedTypes: examAllowedTypes,
                 typeWeights: examTypeWeights
             });
+            examSubmittingGuardRef.current = false;
+            setResultSyncState('idle');
+            setLastSubmittedRecord(null);
             setExamAnswers({});
             setCurrentQIndex(0);
             setExamTimeLeft(durationMins * 60);
-            setLiveStatus(prev => {
-                const newStatus = {
-                    ...prev,
-                    [currentUser.id]: {
-                        status: 'Siap Mengerjakan',
-                        cheat: false,
-                        cheatCount: 0,
-                        locked: false,
-                        subjectId: subjectObj.id,
-                        sessionId: exam.sessionId || null,
-                        time: Date.now()
-                    }
-                };
-                updateGlobalState({ liveStatus: newStatus });
-                return newStatus;
+            const enterTs = Date.now();
+            currentAttemptStartedAtRef.current = enterTs;
+            upsertLiveStatusEntries({
+                [currentUser.id]: {
+                    status: 'Siap Mengerjakan',
+                    cheat: false,
+                    cheatCount: 0,
+                    locked: false,
+                    subjectId: subjectObj.id,
+                    sessionId: exam.sessionId || null,
+                    startedAt: enterTs,
+                    time: enterTs
+                }
             });
             showToast(`Token Valid! Durasi ujian: ${durationMins} menit.`, "success");
             setStudentStep('biodata');
         } else { showToast("Token tidak ditemukan / tidak aktif!", "error"); }
     };
 
-    const handleStudentFinish = (answers) => {
+    const handleStudentFinish = async (answers) => {
+        if (examSubmittingGuardRef.current) return;
+        examSubmittingGuardRef.current = true;
+
         const examSem = normalizeSemesterValue(currentExamSubject?.semester || activeSemester, 'Ganjil');
         const examYr = currentExamSubject?.academicYear || activeAcademicYear;
         const examAllowedTypes = Array.isArray(currentExamSubject?.allowedTypes) && currentExamSubject.allowedTypes.length > 0
@@ -3159,13 +3422,49 @@ export default function App({ defaultLogin = 'student', onBack }) {
         });
 
         earned = Math.round(earned * 100) / 100;
-        const activeExamEntry = activeExams.find(ex => ex.subjectId === currentExamSubject?.id);
+        const activeExamEntry = activeExams.find(ex => Number(ex.subjectId) === Number(currentExamSubject?.id));
         const currentToken = activeExamEntry?.token || currentExamSubject?.token || '';
         const currentSessionId = activeExamEntry?.sessionId || currentExamSubject?.sessionId || null;
         const finalScore = max > 0 ? Math.round(((earned / max) * 100) * 100) / 100 : 0;
         const finishNow = new Date();
+        const finishEpoch = finishNow.getTime();
+        const uniqueRecordId = finishEpoch + Math.floor(Math.random() * 900);
+        const submissionUid = `sub_${currentUser.id}_${currentExamSubject?.id || 0}_${finishEpoch}_${Math.random().toString(36).slice(2, 7)}`;
         const finishDateStr = finishNow.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
         const finishTimeStr = finishNow.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/\./g, ':');
+
+        const resultRecord = {
+            id: uniqueRecordId,
+            submissionUid,
+            studentId: currentUser.id,
+            nisn: currentUser.nisn || currentUser.nis || '',
+            studentName: currentUser.name,
+            class: currentUser.class,
+            subject: currentExamSubject?.name || '',
+            subjectId: currentExamSubject?.id || null,
+            token: currentToken,
+            sessionId: currentSessionId,
+            score: finalScore,
+            semester: examSem,
+            academicYear: examYr,
+            typeWeights: examTypeWeights,
+            allowedTypes: examAllowedTypes,
+            totalWeight: max,
+            earnedTotal: earned,
+            earnedScores,
+            rawAnswersMap,
+            questionIds: examQuestions.map(q => q.id),
+            schoolId: currentUser.schoolId || currentExamSubject?.schoolId || masterSchoolId,
+            submittedTimestamp: finishEpoch,
+            submittedDate: finishDateStr,
+            submittedAt: finishTimeStr,
+            submittedAtFull: `${finishDateStr}, ${finishTimeStr}`
+        };
+
+        // 1. Kunci ke antrean lokal TERLEBIH DAHULU sebelum panggilan jaringan agar MUSTAHIL hilang walaupun sinyal putus
+        enqueuePendingSubmission(resultRecord);
+        setLastSubmittedRecord(resultRecord);
+        setResultSyncState('syncing');
 
         try {
             if (currentExamSubject?.id) {
@@ -3175,60 +3474,28 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
         setStudentScore(finalScore);
         setResults(prev => {
-            const next = [...prev, {
-                id: finishNow.getTime(),
-                studentId: currentUser.id,
-                nisn: currentUser.nisn || currentUser.nis || '',
-                studentName: currentUser.name,
-                class: currentUser.class,
-                subject: currentExamSubject.name,
-                subjectId: currentExamSubject.id,
-                token: currentToken,
-                sessionId: currentSessionId,
-                score: finalScore,
-                semester: examSem,
-                academicYear: examYr,
-                typeWeights: examTypeWeights,
-                allowedTypes: examAllowedTypes,
-                totalWeight: max,
-                earnedTotal: earned,
-                earnedScores,
-                rawAnswersMap,
-                questionIds: examQuestions.map(q => q.id),
-                schoolId: currentUser.schoolId || currentExamSubject.schoolId || masterSchoolId,
-                submittedTimestamp: finishNow.getTime(),
-                submittedDate: finishDateStr,
-                submittedAt: finishTimeStr,
-                submittedAtFull: `${finishDateStr}, ${finishTimeStr}`
-            }];
-            updateGlobalState({ results: next });
-            return next;
+            const filtered = prev.filter(r => r?.submissionUid !== submissionUid);
+            return [...filtered, resultRecord];
         });
-        setStudentStep('result');
+
         setConfirmSubmitExamOpen(false);
         setMobileQuestionNavOpen(false);
         setExamSecurityWarning(null);
         setIsExamObscured(false);
+        setStudentStep('result');
         releaseExamWakeLock();
         exitExamFullscreen();
-        setLiveStatus(prev => {
-            const newStatus = {
-                ...prev,
-                [currentUser.id]: {
-                    status: 'Selesai',
-                    cheat: false,
-                    cheatCount: 0,
-                    locked: false,
-                    subjectId: currentExamSubject?.id || null,
-                    sessionId: currentSessionId,
-                    finishedAt: finishNow.getTime(),
-                    time: finishNow.getTime()
-                }
-            };
-            updateGlobalState({ liveStatus: newStatus });
-            return newStatus;
-        });
-        showToast("Ujian Selesai. Hasil terkirim ke server!", "success");
+
+        // 2. Kirim secara atomik ke server Firestore (dengan retry otomatis jika koneksi sekolah sedang padat/lambat)
+        try {
+            await commitResultRecordToServer(resultRecord);
+            setResultSyncState('synced');
+            showToast("Ujian Selesai. Nilai resmi berhasil tersimpan di server!", "success");
+        } catch (err) {
+            console.error("Pengiriman awal nilai tertunda, mengaktifkan pengirim ulang otomatis:", err);
+            setResultSyncState('retrying');
+            showToast("Jaringan sedang lambat. Nilai Anda aman dikunci dan sedang dikirim otomatis ke server!", "info");
+        }
     };
     examFinishHandlerRef.current = handleStudentFinish;
 
@@ -3641,11 +3908,16 @@ export default function App({ defaultLogin = 'student', onBack }) {
                     : Math.round(Object.values(newEarnedScores).reduce((a, b) => a + Number(b || 0), 0) * 100) / 100;
                 const newScore = resolvedTotalWeight > 0 ? Math.round(((newEarnedTotal / resolvedTotalWeight) * 100) * 100) / 100 : 0;
 
-                setResults(p => {
-                    const next = p.map(r => r.id === studentResult.id ? { ...r, totalWeight: resolvedTotalWeight, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true } : r);
-                    updateGlobalState({ results: next });
-                    return next;
-                });
+                const targetResultId = studentResult.id;
+                const targetResultUid = studentResult.submissionUid || null;
+                setResults(p => p.map(r => r.id === targetResultId ? { ...r, totalWeight: resolvedTotalWeight, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true } : r));
+                mutateResultsAtomically((serverList) =>
+                    serverList.map(r =>
+                        (r.id === targetResultId || (targetResultUid && r.submissionUid === targetResultUid))
+                            ? { ...r, totalWeight: resolvedTotalWeight, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true }
+                            : r
+                    )
+                ).catch((err) => console.error('Gagal menyimpan verifikasi nilai secara atomik:', err));
             }
         }
         setModalOpen(false); setEditingItem(null); showToast("Data berhasil disimpan!");
@@ -3688,15 +3960,19 @@ export default function App({ defaultLogin = 'student', onBack }) {
             });
         }
         if (type === 'result') {
-            let sid = null;
-            setResults(p => {
-                const toDelete = p.find(i => i.id === id);
-                if (toDelete) sid = toDelete.studentId;
-                const next = p.filter(i => i.id !== id);
-                updateGlobalState({ results: next });
-                return next;
-            });
-            if (sid) setLiveStatus(prev => { const next = { ...prev }; delete next[sid]; updateGlobalState({ liveStatus: next }); return next; });
+            const targetItem = (Array.isArray(results) ? results : []).find(i => i.id === id);
+            const sid = targetItem?.studentId ?? null;
+            const targetUid = targetItem?.submissionUid || null;
+            setResults(p => p.filter(i => i.id !== id));
+            mutateResultsAtomically((serverList) =>
+                serverList.filter(i => i.id !== id && (!targetUid || i.submissionUid !== targetUid))
+            ).catch((err) => console.error('Gagal menghapus nilai secara atomik:', err));
+            if (targetUid) {
+                deleteDoc(doc(db, 'exam_submissions', targetUid)).catch(() => { });
+            }
+            if (sid !== null && sid !== undefined) {
+                removeLiveStatusEntry(sid);
+            }
         }
         setDeleteConfig({ isOpen: false, type: '', id: null }); showToast("Data terhapus.");
     };
@@ -3827,10 +4103,30 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const handleResetLiveStudent = (studentObj, subjectObj = null) => {
         if (!studentObj?.id) return;
         const nowTs = Date.now();
-        setLiveStatus(prev => {
-            const newStatus = {
-                ...prev,
-                [studentObj.id]: {
+        upsertLiveStatusEntries({
+            [studentObj.id]: {
+                status: 'Siap Masuk (Di-reset)',
+                cheat: false,
+                cheatCount: 0,
+                locked: false,
+                lockedSubjectId: null,
+                lockedSubjectName: '',
+                subjectId: subjectObj?.id || null,
+                resetAt: nowTs,
+                startedAt: nowTs,
+                time: nowTs
+            }
+        });
+        showToast(`Akses ujian "${studentObj.name}" berhasil di-reset! Siswa dapat masuk kembali menggunakan token aktif.`, "success");
+    };
+
+    const handleResetAllLockedStudents = (studentsInClass = [], subjectObj = null) => {
+        const nowTs = Date.now();
+        const patchEntries = {};
+        studentsInClass.forEach(st => {
+            const cur = liveStatus?.[st.id];
+            if (cur?.locked || (Number(cur?.cheatCount) || 0) > 0) {
+                patchEntries[st.id] = {
                     status: 'Siap Masuk (Di-reset)',
                     cheat: false,
                     cheatCount: 0,
@@ -3839,43 +4135,14 @@ export default function App({ defaultLogin = 'student', onBack }) {
                     lockedSubjectName: '',
                     subjectId: subjectObj?.id || null,
                     resetAt: nowTs,
+                    startedAt: nowTs,
                     time: nowTs
-                }
-            };
-            updateGlobalState({ liveStatus: newStatus });
-            return newStatus;
-        });
-        showToast(`Akses ujian "${studentObj.name}" berhasil di-reset! Siswa dapat masuk kembali menggunakan token aktif.`, "success");
-    };
-
-    const handleResetAllLockedStudents = (studentsInClass = [], subjectObj = null) => {
-        const nowTs = Date.now();
-        let resetCount = 0;
-        setLiveStatus(prev => {
-            const next = { ...prev };
-            studentsInClass.forEach(st => {
-                const cur = next[st.id];
-                if (cur?.locked || (Number(cur?.cheatCount) || 0) > 0) {
-                    resetCount++;
-                    next[st.id] = {
-                        status: 'Siap Masuk (Di-reset)',
-                        cheat: false,
-                        cheatCount: 0,
-                        locked: false,
-                        lockedSubjectId: null,
-                        lockedSubjectName: '',
-                        subjectId: subjectObj?.id || null,
-                        resetAt: nowTs,
-                        time: nowTs
-                    };
-                }
-            });
-            if (resetCount > 0) {
-                updateGlobalState({ liveStatus: next });
+                };
             }
-            return next;
         });
+        const resetCount = Object.keys(patchEntries).length;
         if (resetCount > 0) {
+            upsertLiveStatusEntries(patchEntries);
             showToast(`Berhasil me-reset ${resetCount} peserta pada kelas ini!`, "success");
         }
     };
@@ -5274,12 +5541,15 @@ Aturan Penting:
                                         return;
                                     }
 
-                                    const finalQuestions = currentExamSubject?.blueprint
-                                        ? selectExamQuestionsByBlueprint(baseQ, {
-                                            ...currentExamSubject.blueprint,
-                                            allowedTypes: allowedExamTypes
-                                        })
-                                        : baseQ;
+                                    const effectiveBlueprint = currentExamSubject?.blueprint || {
+                                        total: baseQ.length,
+                                        typeCounts: currentExamSubject?.typeCounts || null,
+                                        allowedTypes: allowedExamTypes
+                                    };
+                                    const finalQuestions = selectExamQuestionsByBlueprint(baseQ, {
+                                        ...effectiveBlueprint,
+                                        allowedTypes: allowedExamTypes
+                                    });
 
                                     let nextQuestions = prepareShuffledExamQuestions(finalQuestions, examTypeWeights);
                                     let nextSeconds = Math.max(1, parseInt(currentExamSubject?.durationMinutes || currentExamSubject?.blueprint?.durationMinutes) || 90) * 60;
@@ -5302,6 +5572,9 @@ Aturan Penting:
                                     } catch (_) { }
 
                                     const nowTs = Date.now();
+                                    currentAttemptStartedAtRef.current = nowTs;
+                                    examSubmittingGuardRef.current = false;
+                                    setResultSyncState('idle');
                                     setExamViolationCount(0);
                                     setExamSecurityWarning(null);
                                     setIsExamObscured(false);
@@ -5314,22 +5587,17 @@ Aturan Penting:
                                     setStudentStep('exam');
                                     requestExamFullscreen();
                                     requestExamWakeLock();
-                                    setLiveStatus(prev => {
-                                        const newStatus = {
-                                            ...prev,
-                                            [currentUser.id]: {
-                                                status: 'Mengerjakan',
-                                                cheat: false,
-                                                cheatCount: 0,
-                                                locked: false,
-                                                subjectId: currentExamSubject?.id || null,
-                                                sessionId: currentExamSubject?.sessionId || null,
-                                                startedAt: nowTs,
-                                                time: nowTs
-                                            }
-                                        };
-                                        updateGlobalState({ liveStatus: newStatus });
-                                        return newStatus;
+                                    upsertLiveStatusEntries({
+                                        [currentUser.id]: {
+                                            status: 'Mengerjakan',
+                                            cheat: false,
+                                            cheatCount: 0,
+                                            locked: false,
+                                            subjectId: currentExamSubject?.id || null,
+                                            sessionId: currentExamSubject?.sessionId || null,
+                                            startedAt: nowTs,
+                                            time: nowTs
+                                        }
                                     });
                                 }} className="w-full bg-indigo-600 text-white py-3.5 rounded-2xl font-bold text-sm hover:bg-indigo-700 shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all">
                                     <Maximize2 size={16} />
@@ -5738,13 +6006,11 @@ Aturan Penting:
                                                         type="button"
                                                         key={idx}
                                                         onClick={() => setCurrentQIndex(idx)}
-                                                        className={`h-10 flex items-center justify-center rounded-xl text-xs sm:text-sm font-extrabold border transition-all cursor-pointer active:scale-95 ${
-                                                            isCurrent ? 'ring-2 ring-indigo-500 border-indigo-500 ' : ''
-                                                        }${
-                                                            isAnswered
+                                                        className={`h-10 flex items-center justify-center rounded-xl text-xs sm:text-sm font-extrabold border transition-all cursor-pointer active:scale-95 ${isCurrent ? 'ring-2 ring-indigo-500 border-indigo-500 ' : ''
+                                                            }${isAnswered
                                                                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
                                                                 : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                                                        }`}
+                                                            }`}
                                                     >
                                                         {idx + 1}
                                                     </button>
@@ -5807,11 +6073,9 @@ Aturan Penting:
                                                         setCurrentQIndex(idx);
                                                         setMobileQuestionNavOpen(false);
                                                     }}
-                                                    className={`h-11 rounded-xl font-extrabold text-sm border transition-all cursor-pointer ${
-                                                        isCurrent ? 'ring-2 ring-indigo-500 border-indigo-500 ' : ''
-                                                    }${
-                                                        isAnswered ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-700 border-slate-200'
-                                                    }`}
+                                                    className={`h-11 rounded-xl font-extrabold text-sm border transition-all cursor-pointer ${isCurrent ? 'ring-2 ring-indigo-500 border-indigo-500 ' : ''
+                                                        }${isAnswered ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-700 border-slate-200'
+                                                        }`}
                                                 >
                                                     {idx + 1}
                                                 </button>
@@ -5919,13 +6183,53 @@ Aturan Penting:
                     </div>
                 ) : (
                     <div className="min-h-[100dvh] flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
-                        <div className="bg-white p-8 rounded-2xl shadow-xl border border-slate-100 text-center space-y-6 max-w-sm w-full">
+                        <div className="bg-white p-7 sm:p-8 rounded-2xl shadow-xl border border-slate-100 text-center space-y-5 max-w-sm w-full">
                             <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mx-auto text-emerald-500"><CheckCircle size={32} /></div>
-                            <h2 className="text-2xl font-bold text-slate-800">Ujian Selesai</h2>
+                            <div className="space-y-1">
+                                <h2 className="text-2xl font-bold text-slate-800">Ujian Selesai</h2>
+                                <p className="text-xs text-slate-500 font-medium">{currentExamSubject?.name || 'Hasil Ujian Peserta'}</p>
+                            </div>
                             <div className="bg-slate-50 p-5 rounded-xl border border-slate-100">
                                 <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider mb-1">Skor Akhir (Sistem Bobot)</div>
                                 <div className="text-4xl font-black text-indigo-600">{studentScore.toFixed(0)}</div>
                             </div>
+
+                            {/* INDIKATOR SINKRONISASI NILAI SERVER REAL-TIME */}
+                            {resultSyncState === 'syncing' ? (
+                                <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-bold flex items-center justify-center gap-2">
+                                    <Loader2 size={16} className="animate-spin shrink-0 text-indigo-600" />
+                                    <span>Mengunci &amp; menyimpan nilai ke server sekolah...</span>
+                                </div>
+                            ) : resultSyncState === 'retrying' ? (
+                                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 space-y-2.5 text-left">
+                                    <div className="flex items-start gap-2 text-xs font-bold leading-relaxed">
+                                        <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                                        <span>Koneksi internet sempat terputus. Nilai Anda sudah aman tersimpan di perangkat dan sedang dikirim otomatis ke server.</span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={async () => {
+                                            setResultSyncState('syncing');
+                                            await flushPendingExamSubmissions();
+                                            if (readPendingSubmissionsQueue().length === 0) {
+                                                setResultSyncState('synced');
+                                                showToast("Nilai berhasil terkirim & tersimpan di server!", "success");
+                                            } else {
+                                                setResultSyncState('retrying');
+                                                showToast("Masih menunggu koneksi internet stabil...", "error");
+                                            }
+                                        }}
+                                        className="w-full py-2.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                                    >
+                                        <RefreshCw size={14} /> Kirim Ulang Nilai ke Server Sekarang
+                                    </button>
+                                </div>
+                            ) : (
+                                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold flex items-center justify-center gap-1.5">
+                                    <CheckCircle size={15} className="text-emerald-600 shrink-0" />
+                                    <span>Nilai Resmi Tersimpan di Server Sekolah</span>
+                                </div>
+                            )}
                             {studentScore >= 75 && (
                                 <button onClick={() => {
                                     const certWindow = window.open('', '_blank');
@@ -5959,7 +6263,13 @@ Aturan Penting:
                                     <BadgeCheck size={18} /> Cetak Sertifikat
                                 </button>
                             )}
-                            <button onClick={() => setRole(null)} className="w-full bg-slate-800 text-white py-3 rounded-xl font-semibold hover:bg-slate-900 shadow-sm">Kembali ke Beranda</button>
+                            <button
+                                disabled={resultSyncState === 'syncing'}
+                                onClick={() => setRole(null)}
+                                className="w-full bg-slate-800 text-white py-3 rounded-xl font-semibold hover:bg-slate-900 disabled:opacity-50 shadow-sm cursor-pointer transition-opacity"
+                            >
+                                {resultSyncState === 'syncing' ? 'Menunggu Konfirmasi Server...' : 'Kembali ke Beranda'}
+                            </button>
                         </div>
                     </div>
                 )}
@@ -6408,11 +6718,10 @@ Aturan Penting:
                                                                     key={optItem.val}
                                                                     type="button"
                                                                     onClick={() => setAiParams(prev => ({ ...prev, optionCount: optItem.val }))}
-                                                                    className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
-                                                                        isPicked
+                                                                    className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${isPicked
                                                                             ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                                                                             : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
-                                                                    }`}
+                                                                        }`}
                                                                 >
                                                                     {optItem.label}
                                                                 </button>
@@ -9340,21 +9649,30 @@ Aturan Penting:
                                                                             ls.status === 'Siap Masuk (Di-reset)'
                                                                         );
 
-                                                                        // Cek apakah sudah selesai di sesi ini, NAMUN jika siswa login & mengerjakan lagi pada mapel yang sama, wajib tampil "Mengerjakan"!
-                                                                        const finishedInSession = getMyResults().some(r =>
-                                                                            (r.studentId === st.id || r.studentName === st.name) &&
-                                                                            (r.subjectId === sub?.id || r.subject === sub?.name) &&
+                                                                        // Cek riwayat penyelesaian di sesi ini & bandingkan timestamp agar:
+                                                                        // 1) Jika siswa sudah submit (finishedTs >= waktu mulai kerja), PASTI tampil "Selesai"
+                                                                        // 2) Jika siswa login & mulai mengerjakan ULANG setelah selesai (workTs > finishedTs), tampil "Mengerjakan"!
+                                                                        const sessionResultsForStudent = getMyResults().filter(r =>
+                                                                            (String(r.studentId) === String(st.id) || r.studentName === st.name) &&
+                                                                            (Number(r.subjectId) === Number(sub?.id) || r.subject === sub?.name) &&
                                                                             (
                                                                                 (exam.sessionId && r.sessionId === exam.sessionId) ||
                                                                                 r.token === exam.token ||
                                                                                 (exam.startedAt && Number(r.submittedTimestamp || r.id) >= Number(exam.startedAt))
                                                                             )
                                                                         );
+                                                                        const finishedInSession = sessionResultsForStudent.length > 0;
+                                                                        const latestFinishedTs = sessionResultsForStudent.reduce(
+                                                                            (maxTs, r) => Math.max(maxTs, Number(r.submittedTimestamp || r.id || 0)),
+                                                                            0
+                                                                        );
+                                                                        const liveWorkStartedTs = Number(ls.startedAt || ls.resetAt || ls.time || 0);
+                                                                        const isWorkingNewAttempt = isActivelyWorking && (!finishedInSession || liveWorkStartedTs > latestFinishedTs);
 
                                                                         let displayStatus = 'Offline';
                                                                         if (isLocked) {
                                                                             displayStatus = 'Terkunci (3x Curang)';
-                                                                        } else if (isActivelyWorking) {
+                                                                        } else if (isWorkingNewAttempt) {
                                                                             displayStatus = ls.status;
                                                                         } else if ((isSameOrUnspecifiedSub && ls.status === 'Selesai') || finishedInSession) {
                                                                             displayStatus = 'Selesai';

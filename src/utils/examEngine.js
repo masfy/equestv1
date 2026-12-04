@@ -253,7 +253,203 @@ export const computeAutoPointsTo100 = (
 };
 
 /**
- * Memilih soal ujian sesuai kuota jumlah soal per tipe (typeCounts) dan proporsi kognitif LOTS/MOTS/HOTS.
+ * Pengacakan Fisher-Yates tanpa bias (menggantikan Array.sort random yang cenderung mengelompok).
+ */
+export const shuffleArray = (arr = []) => {
+    const copy = Array.isArray(arr) ? [...arr] : [];
+    for (let i = copy.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = copy[i];
+        copy[i] = copy[j];
+        copy[j] = tmp;
+    }
+    return copy;
+};
+
+const normalizeTopicLabel = (raw = '') => {
+    return String(raw || '')
+        .toLowerCase()
+        .replace(/^(disajikan\s+[^,]+,\s*)?(peserta\s+didik|siswa|murid)\s+(dapat|mampu)\s+/i, '')
+        .replace(/[\s\-_:.;,()[\]]+/g, ' ')
+        .trim();
+};
+
+/**
+ * Mengelompokkan kumpulan soal ke dalam kantong Topik / Tujuan Pembelajaran (TP) secara cerdas.
+ * - Prioritas 1: Tujuan Pembelajaran (`tujuanPembelajaran`, `tp`, `topic`, `topik`, `materi`, `bab`).
+ * - Prioritas 2: Indikator / Kompetensi yang berulang pada lebih dari 1 soal.
+ * - Prioritas 3 (Fallback Kurikulum): Jika soal dibuat manual/impor tanpa label TP yang mengelompok,
+ *   soal dibagi ke dalam segmen urutan kurikulum secara merata (awal, tengah, akhir bank soal)
+ *   agar setiap siswa tetap mendapat seluruh cakupan bab/materi secara proporsional.
+ */
+const buildTopicBuckets = (pool = [], countNeeded = 1) => {
+    if (!Array.isArray(pool) || pool.length === 0) return [];
+
+    // Hitung frekuensi indikator terlebih dahulu untuk mendeteksi indikator yang dipakai bersama
+    const indicatorFreq = new Map();
+    pool.forEach((q) => {
+        const indNorm = normalizeTopicLabel(q?.indicator || q?.tkaCompetency || '');
+        if (indNorm) {
+            indicatorFreq.set(indNorm, (indicatorFreq.get(indNorm) || 0) + 1);
+        }
+    });
+
+    const explicitBucketMap = new Map();
+    const ungroupedWithOrder = [];
+
+    pool.forEach((q, idx) => {
+        const explicitTp = normalizeTopicLabel(
+            q?.tujuanPembelajaran || q?.tp || q?.topic || q?.topik || q?.materi || q?.subMateri || q?.bab || ''
+        );
+        if (explicitTp) {
+            const key = `tp:${explicitTp}`;
+            if (!explicitBucketMap.has(key)) explicitBucketMap.set(key, []);
+            explicitBucketMap.get(key).push(q);
+            return;
+        }
+
+        const indNorm = normalizeTopicLabel(q?.indicator || q?.tkaCompetency || '');
+        if (indNorm && (indicatorFreq.get(indNorm) || 0) >= 2) {
+            const key = `ind:${indNorm}`;
+            if (!explicitBucketMap.has(key)) explicitBucketMap.set(key, []);
+            explicitBucketMap.get(key).push(q);
+            return;
+        }
+
+        ungroupedWithOrder.push({ q, idx });
+    });
+
+    // Jika hampir semua soal jatuh ke bucket ukuran 1 karena penulisan TP unik per butir,
+    // kelompokkan berdasarkan prefix kode TP (misal "tp 1", "tp 2") atau strata posisi kurikulum.
+    if (explicitBucketMap.size > 0 && explicitBucketMap.size >= Math.ceil(pool.length * 0.85) && pool.length >= 6) {
+        const prefixBucketMap = new Map();
+        pool.forEach((q) => {
+            const rawTp = String(q?.tujuanPembelajaran || q?.tp || q?.topic || q?.topik || '').trim();
+            const prefixMatch = rawTp.match(/^(tp\s*\d+|bab\s*\d+|materi\s*\d+|kompetensi\s*\d+)/i);
+            if (prefixMatch) {
+                const pKey = `tpp:${prefixMatch[1].toLowerCase().replace(/\s+/g, '')}`;
+                if (!prefixBucketMap.has(pKey)) prefixBucketMap.set(pKey, []);
+                prefixBucketMap.get(pKey).push(q);
+            }
+        });
+        if (prefixBucketMap.size >= 2 && prefixBucketMap.size < explicitBucketMap.size) {
+            explicitBucketMap.clear();
+            const coveredIds = new Set();
+            prefixBucketMap.forEach((items, k) => {
+                explicitBucketMap.set(k, items);
+                items.forEach((it) => coveredIds.add(it.id));
+            });
+            ungroupedWithOrder.length = 0;
+            pool.forEach((q, idx) => {
+                if (!coveredIds.has(q.id)) ungroupedWithOrder.push({ q, idx });
+            });
+        }
+    }
+
+    // Bagi soal yang belum memiliki kelompok TP ke dalam strata urutan materi (awal - tengah - akhir)
+    if (ungroupedWithOrder.length > 0) {
+        const remainingQuotaEst = Math.max(
+            1,
+            Math.round((ungroupedWithOrder.length / pool.length) * Math.max(1, countNeeded))
+        );
+        const strataCount = Math.min(
+            ungroupedWithOrder.length,
+            Math.max(
+                explicitBucketMap.size === 0 ? Math.min(countNeeded, Math.max(2, Math.min(10, countNeeded))) : 1,
+                remainingQuotaEst
+            )
+        );
+        ungroupedWithOrder.forEach((entry, posIdx) => {
+            const stratumIdx = Math.min(
+                strataCount - 1,
+                Math.floor((posIdx * strataCount) / ungroupedWithOrder.length)
+            );
+            const sKey = `strata:${stratumIdx}`;
+            if (!explicitBucketMap.has(sKey)) explicitBucketMap.set(sKey, []);
+            explicitBucketMap.get(sKey).push(entry.q);
+        });
+    }
+
+    return Array.from(explicitBucketMap.entries()).map(([key, items]) => ({
+        key,
+        items: shuffleArray(items)
+    }));
+};
+
+/**
+ * Menghitung jatah butir per Topik/TP dengan metode Largest Remainder (Hamilton)
+ * dan jaminan minimal 1 soal untuk setiap topik jika jumlah soal ujian >= jumlah topik.
+ */
+const allocateTopicQuotas = (buckets = [], countNeeded = 0) => {
+    const n = buckets.length;
+    if (n === 0 || countNeeded <= 0) return [];
+
+    const totalAvailable = buckets.reduce((sum, b) => sum + b.items.length, 0);
+    if (totalAvailable <= countNeeded) {
+        return buckets.map((b) => b.items.length);
+    }
+
+    // Jika jumlah soal yang dibutuhkan lebih kecil dari banyaknya topik, acak topik & beri masing-masing maks 1
+    if (countNeeded < n) {
+        const quotas = new Array(n).fill(0);
+        const randomOrder = shuffleArray(buckets.map((_, idx) => idx));
+        for (let i = 0; i < countNeeded; i += 1) {
+            quotas[randomOrder[i]] = 1;
+        }
+        return quotas;
+    }
+
+    // countNeeded >= jumlah topik: setiap topik WAJIB mendapat minimal 1 soal!
+    const quotas = buckets.map((b) => (b.items.length > 0 ? 1 : 0));
+    let remainingToAssign = countNeeded - quotas.reduce((a, b) => a + b, 0);
+    if (remainingToAssign <= 0) return quotas;
+
+    const totalSpareCapacity = buckets.reduce((sum, b, idx) => sum + Math.max(0, b.items.length - quotas[idx]), 0);
+    if (totalSpareCapacity <= 0) return quotas;
+
+    const remainders = buckets.map((b, idx) => {
+        const spare = Math.max(0, b.items.length - quotas[idx]);
+        const exactExtra = (spare / totalSpareCapacity) * remainingToAssign;
+        const floorExtra = Math.min(spare, Math.floor(exactExtra));
+        return {
+            idx,
+            floorExtra,
+            fraction: exactExtra - floorExtra,
+            tieBreak: Math.random()
+        };
+    });
+
+    remainders.forEach((r) => {
+        quotas[r.idx] += r.floorExtra;
+        remainingToAssign -= r.floorExtra;
+    });
+
+    remainders.sort((a, b) => {
+        if (Math.abs(b.fraction - a.fraction) > 1e-9) return b.fraction - a.fraction;
+        return b.tieBreak - a.tieBreak;
+    });
+
+    let safetyGuard = 0;
+    while (remainingToAssign > 0 && safetyGuard < n * 4) {
+        let progressed = false;
+        for (let i = 0; i < remainders.length && remainingToAssign > 0; i += 1) {
+            const targetIdx = remainders[i].idx;
+            if (quotas[targetIdx] < buckets[targetIdx].items.length) {
+                quotas[targetIdx] += 1;
+                remainingToAssign -= 1;
+                progressed = true;
+            }
+        }
+        if (!progressed) break;
+        safetyGuard += 1;
+    }
+
+    return quotas;
+};
+
+/**
+ * Memilih soal ujian secara MERATA lintas seluruh Topik / Tujuan Pembelajaran (Stratified Sampling),
+ * tetap menjaga kuota tipe soal (typeCounts), sebaran wacana stimulus, dan proporsi kognitif LOTS/MOTS/HOTS.
  */
 export const selectExamQuestionsByBlueprint = (bankQuestions = [], blueprint = {}) => {
     const allowedTypes = Array.isArray(blueprint?.allowedTypes) && blueprint.allowedTypes.length > 0
@@ -262,25 +458,90 @@ export const selectExamQuestionsByBlueprint = (bankQuestions = [], blueprint = {
     const allowedSet = new Set(allowedTypes);
     const filteredBank = bankQuestions.filter((q) => allowedSet.has(normalizeQuestionType(q.type)));
 
-    const pickWithCognitiveRatio = (pool, countNeeded, lotsPct = 20, motsPct = 50) => {
+    // Lacak pemakaian stimulus lintas seluruh soal siswa agar 1 stimulus tidak mendominasi
+    const globalStimulusUsage = new Map();
+
+    const pickStratifiedByTopicAndCognitive = (pool, countNeeded, lotsPct = 20, motsPct = 50) => {
+        if (!Array.isArray(pool) || pool.length === 0 || countNeeded <= 0) return [];
         if (pool.length <= countNeeded) {
-            return [...pool].sort(() => Math.random() - 0.5);
+            const allShuffled = shuffleArray(pool);
+            allShuffled.forEach((q) => {
+                if (q?.stimulusId) {
+                    globalStimulusUsage.set(q.stimulusId, (globalStimulusUsage.get(q.stimulusId) || 0) + 1);
+                }
+            });
+            return allShuffled;
         }
+
         const tLots = Math.round((Number(lotsPct) / 100) * countNeeded);
         const tMots = Math.round((Number(motsPct) / 100) * countNeeded);
         const tHots = Math.max(0, countNeeded - tLots - tMots);
+        const remainingCog = { LOTS: tLots, MOTS: tMots, HOTS: tHots };
 
-        const qLots = pool.filter(q => q.difficulty === 'LOTS').sort(() => Math.random() - 0.5);
-        const qMots = pool.filter(q => q.difficulty === 'MOTS').sort(() => Math.random() - 0.5);
-        const qHots = pool.filter(q => q.difficulty === 'HOTS').sort(() => Math.random() - 0.5);
+        const buckets = shuffleArray(buildTopicBuckets(pool, countNeeded));
+        const bucketQuotas = allocateTopicQuotas(buckets, countNeeded);
 
-        let picked = [...qLots.slice(0, tLots), ...qMots.slice(0, tMots), ...qHots.slice(0, tHots)];
+        // Urutkan giliran pengambilan dari topik yang pilihan variasi kognitifnya paling terbatas
+        // agar target LOTS/MOTS/HOTS dan pemerataan topik tercapai bersamaan.
+        const bucketProcessingOrder = buckets
+            .map((b, idx) => {
+                const distinctDiffs = new Set(b.items.map((q) => q?.difficulty || 'MOTS')).size;
+                return { idx, distinctDiffs, rand: Math.random() };
+            })
+            .sort((a, b) => (a.distinctDiffs - b.distinctDiffs) || (a.rand - b.rand));
+
+        const picked = [];
+        const pickedIds = new Set();
+
+        bucketProcessingOrder.forEach(({ idx }) => {
+            const quota = bucketQuotas[idx] || 0;
+            if (quota <= 0) return;
+            const candidates = [...buckets[idx].items];
+
+            for (let k = 0; k < quota && candidates.length > 0; k += 1) {
+                // Skor kandidat terbaik: utamakan level kognitif yang kuotanya masih dibutuhkan & stimulus yang belum jenuh
+                let bestIdx = 0;
+                let bestScore = -Infinity;
+
+                candidates.forEach((cand, cIdx) => {
+                    const diff = cand?.difficulty || 'MOTS';
+                    const cogNeed = remainingCog[diff] || 0;
+                    const stimCount = cand?.stimulusId ? (globalStimulusUsage.get(cand.stimulusId) || 0) : 0;
+                    // Penalti jika stimulus sudah dipakai >= 2 atau >= 3 kali agar topik/wacana lain kebagian
+                    const stimPenalty = stimCount * 3;
+                    const cogBonus = cogNeed > 0 ? 10 + (cogNeed / Math.max(1, countNeeded)) : 0;
+                    const score = cogBonus - stimPenalty + (Math.random() * 0.45);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestIdx = cIdx;
+                    }
+                });
+
+                const [chosen] = candidates.splice(bestIdx, 1);
+                if (chosen && !pickedIds.has(chosen.id)) {
+                    picked.push(chosen);
+                    pickedIds.add(chosen.id);
+                    const chosenDiff = chosen?.difficulty || 'MOTS';
+                    if (remainingCog[chosenDiff] > 0) {
+                        remainingCog[chosenDiff] -= 1;
+                    }
+                    if (chosen?.stimulusId) {
+                        globalStimulusUsage.set(chosen.stimulusId, (globalStimulusUsage.get(chosen.stimulusId) || 0) + 1);
+                    }
+                }
+            }
+        });
+
+        // Pengaman jika masih kurang dari countNeeded
         if (picked.length < countNeeded) {
-            const pickedIds = new Set(picked.map(q => q.id));
-            const remaining = pool.filter(q => !pickedIds.has(q.id)).sort(() => Math.random() - 0.5);
-            picked = [...picked, ...remaining.slice(0, countNeeded - picked.length)];
+            const leftovers = shuffleArray(pool.filter((q) => !pickedIds.has(q.id)));
+            for (let i = 0; i < leftovers.length && picked.length < countNeeded; i += 1) {
+                picked.push(leftovers[i]);
+                pickedIds.add(leftovers[i].id);
+            }
         }
-        return picked.slice(0, countNeeded);
+
+        return shuffleArray(picked.slice(0, countNeeded));
     };
 
     const typeCounts = blueprint?.typeCounts;
@@ -288,19 +549,66 @@ export const selectExamQuestionsByBlueprint = (bankQuestions = [], blueprint = {
         allowedTypes.some((t) => (parseInt(typeCounts[t], 10) || 0) > 0);
 
     if (hasPerTypeQuotas) {
+        // Agar jika suatu mata pelajaran memiliki beberapa tipe soal (misal PG + PG Kompleks + B/S)
+        // dan beberapa tipe hanya mengambil sedikit soal (misal 2 soal B/S dari 5 TP),
+        // kita juga melacak topik lintas-tipe supaya topik yang belum terpilih di tipe sebelumnya diprioritaskan!
+        const globalTopicPickedCount = new Map();
         const result = [];
+
         QUESTION_TYPE_META.forEach((m) => {
             if (!allowedSet.has(m.id)) return;
             const quota = Math.max(0, parseInt(typeCounts[m.id], 10) || 0);
             if (quota <= 0) return;
             const pool = filteredBank.filter((q) => normalizeQuestionType(q.type) === m.id);
-            result.push(...pickWithCognitiveRatio(pool, quota, blueprint.lots ?? 20, blueprint.mots ?? 50));
+            if (pool.length === 0) return;
+
+            // Jika quota tipe ini lebih kecil dari jumlah topik di pool, prioritaskan topik yang paling jarang terpilih di tipe sebelumnya
+            if (quota < pool.length) {
+                const buckets = buildTopicBuckets(pool, quota);
+                if (quota < buckets.length) {
+                    const prioritizedBuckets = shuffleArray(buckets).sort((a, b) => {
+                        const usedA = globalTopicPickedCount.get(a.key) || 0;
+                        const usedB = globalTopicPickedCount.get(b.key) || 0;
+                        return usedA - usedB;
+                    });
+                    const subPool = [];
+                    prioritizedBuckets.slice(0, quota).forEach((b) => subPool.push(...b.items));
+                    const chosenForType = pickStratifiedByTopicAndCognitive(
+                        subPool,
+                        quota,
+                        blueprint.lots ?? 20,
+                        blueprint.mots ?? 50
+                    );
+                    chosenForType.forEach((q) => {
+                        const tKey = normalizeTopicLabel(
+                            q?.tujuanPembelajaran || q?.tp || q?.topic || q?.topik || q?.materi || q?.indicator || ''
+                        );
+                        if (tKey) globalTopicPickedCount.set(`tp:${tKey}`, (globalTopicPickedCount.get(`tp:${tKey}`) || 0) + 1);
+                    });
+                    result.push(...chosenForType);
+                    return;
+                }
+            }
+
+            const chosenForType = pickStratifiedByTopicAndCognitive(
+                pool,
+                quota,
+                blueprint.lots ?? 20,
+                blueprint.mots ?? 50
+            );
+            chosenForType.forEach((q) => {
+                const tKey = normalizeTopicLabel(
+                    q?.tujuanPembelajaran || q?.tp || q?.topic || q?.topik || q?.materi || q?.indicator || ''
+                );
+                if (tKey) globalTopicPickedCount.set(`tp:${tKey}`, (globalTopicPickedCount.get(`tp:${tKey}`) || 0) + 1);
+            });
+            result.push(...chosenForType);
         });
         return result;
     }
 
     const totalFallback = Math.max(1, parseInt(blueprint?.total, 10) || 25);
-    return pickWithCognitiveRatio(filteredBank, totalFallback, blueprint?.lots ?? 20, blueprint?.mots ?? 50);
+    return pickStratifiedByTopicAndCognitive(filteredBank, totalFallback, blueprint?.lots ?? 20, blueprint?.mots ?? 50);
 };
 
 export const parseOptionIndexToken = (token, options = []) => {
@@ -433,10 +741,11 @@ export const prepareShuffledExamQuestions = (questionsList = [], overrideTypeWei
             : (Number(q.weight) > 0 ? Number(q.weight) : getDefaultWeightForType(qType));
 
         if (qType === 'single' || qType === 'multiple') {
-            const displayOptions = (Array.isArray(q.options) ? q.options : [])
-                .map((text, idx) => ({ origIdx: idx, text: String(text ?? '').trim() }))
-                .filter(o => o.text !== '');
-            displayOptions.sort(() => Math.random() - 0.5);
+            const displayOptions = shuffleArray(
+                (Array.isArray(q.options) ? q.options : [])
+                    .map((text, idx) => ({ origIdx: idx, text: String(text ?? '').trim() }))
+                    .filter(o => o.text !== '')
+            );
             return {
                 ...q,
                 type: qType,
@@ -447,7 +756,7 @@ export const prepareShuffledExamQuestions = (questionsList = [], overrideTypeWei
 
         if (qType === 'boolean') {
             const { instructionText, statements } = extractBooleanStatements(q);
-            const displayStatements = [...statements].sort(() => Math.random() - 0.5);
+            const displayStatements = shuffleArray(statements);
             return {
                 ...q,
                 type: qType,
@@ -459,8 +768,8 @@ export const prepareShuffledExamQuestions = (questionsList = [], overrideTypeWei
 
         if (qType === 'matching') {
             const pairs = extractMatchingPairs(q);
-            const displayLeftItems = [...pairs].sort(() => Math.random() - 0.5);
-            const displayRightOptions = Array.from(new Set(pairs.map(p => p.right))).sort(() => Math.random() - 0.5);
+            const displayLeftItems = shuffleArray(pairs);
+            const displayRightOptions = shuffleArray(Array.from(new Set(pairs.map(p => p.right))));
             return {
                 ...q,
                 type: qType,
@@ -473,7 +782,7 @@ export const prepareShuffledExamQuestions = (questionsList = [], overrideTypeWei
         return { ...q, type: qType, weight: resolvedWeight };
     });
 
-    return prepared.sort(() => Math.random() - 0.5);
+    return shuffleArray(prepared);
 };
 
 /**
