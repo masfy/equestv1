@@ -1665,6 +1665,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const examSubmittingGuardRef = useRef(false);
     const currentAttemptStartedAtRef = useRef(0);
     const lastLiveWriteAtRef = useRef(0);
+    const tokenMonotonicGuardRef = useRef(new Map());
     const isQuotaExhaustedRef = useRef(false);
     const isFlushingPendingRef = useRef(false);
     const examScrollContainerRef = useRef(null);
@@ -2286,33 +2287,49 @@ export default function App({ defaultLogin = 'student', onBack }) {
         return committedList;
     };
 
+    /**
+     * Penyimpanan Nilai Siswa Mandiri per Dokumen (`results/sub_<uid>`):
+     * - 0 Baca & hanya 1 Tulis kecil (~2 KB) per siswa!
+     * - BEBAS ANTREAN / BEBAS TABRAKAN walaupun 50-100+ siswa klik Selesai bersamaan di akhir sesi!
+     * - BEBAS BATAS 1 MB walaupun terkumpul puluhan ribu hasil ujian lintas semester!
+     */
     const commitResultRecordToServer = async (record) => {
         if (!record) return false;
         const uid = record.submissionUid || `sub_${record.studentId}_${record.id}`;
-        const cleanRec = sanitizeFirestorePayload({ ...record, submissionUid: uid });
-
-        await mutateResultsAtomically((serverList) => {
-            const existingIdx = serverList.findIndex(r =>
-                (r?.submissionUid && r.submissionUid === uid) ||
-                (Number(r?.id) === Number(cleanRec.id) && String(r?.studentId) === String(cleanRec.studentId))
-            );
-            if (existingIdx >= 0) {
-                const copy = [...serverList];
-                copy[existingIdx] = {
-                    ...copy[existingIdx],
-                    ...cleanRec,
-                    id: copy[existingIdx].id,
-                    verified: copy[existingIdx].verified ?? cleanRec.verified
-                };
-                return copy;
-            }
-            const usedIds = new Set(serverList.map(r => Number(r?.id)));
-            let safeId = Number(cleanRec.id) || Date.now();
-            while (usedIds.has(safeId)) {
-                safeId += 1;
-            }
-            return [...serverList, { ...cleanRec, id: safeId, submissionUid: uid }];
+        const docId = uid.startsWith('sub_') ? uid : `sub_${uid}`;
+        const cleanRec = sanitizeFirestorePayload({
+            ...record,
+            submissionUid: uid,
+            _docId: docId
         });
+
+        let lastErr = null;
+        // Coba hingga 3x dengan jeda acak ringan jika jaringan Wi-Fi sekolah sempat padat di detik akhir sesi
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+                if (attempt > 0) {
+                    const jitterMs = 900 * attempt + Math.floor(Math.random() * 600);
+                    await new Promise(res => setTimeout(res, jitterMs));
+                } else if (Math.random() < 0.7) {
+                    // Sebar beban mikro 0-350ms saat puluhan siswa submit serentak di akhir sesi
+                    await new Promise(res => setTimeout(res, Math.floor(Math.random() * 350)));
+                }
+                await setDoc(doc(db, 'results', docId), cleanRec);
+                isQuotaExhaustedRef.current = false;
+                lastErr = null;
+                break;
+            } catch (err) {
+                lastErr = err;
+                if (isFirestoreQuotaError(err)) {
+                    isQuotaExhaustedRef.current = true;
+                    break;
+                }
+            }
+        }
+
+        if (lastErr) {
+            throw lastErr;
+        }
 
         await upsertLiveStatusEntries({
             [cleanRec.studentId]: {
@@ -2331,6 +2348,37 @@ export default function App({ defaultLogin = 'student', onBack }) {
         dequeuePendingSubmission(uid);
         setResultSyncErrorType(null);
         return true;
+    };
+
+    /**
+     * Menghapus data hasil ujian baik pada dokumen mandiri baru (`results/sub_*`)
+     * maupun pada array dokumen lama (`results/data`).
+     */
+    const deleteResultsWhereReliably = async (shouldDeleteFn) => {
+        const currentList = Array.isArray(results) ? results : [];
+        const toRemove = currentList.filter(shouldDeleteFn);
+        if (toRemove.length === 0) return;
+
+        let hasLegacyItem = false;
+        for (const item of toRemove) {
+            const docId = item?._docId || (item?.submissionUid ? (item.submissionUid.startsWith('sub_') ? item.submissionUid : `sub_${item.submissionUid}`) : null);
+            if (docId && docId.startsWith('sub_')) {
+                deleteDoc(doc(db, 'results', docId)).catch(() => { });
+            }
+            if (!item?._docId || item._docId === 'data') {
+                hasLegacyItem = true;
+            }
+        }
+
+        if (hasLegacyItem) {
+            try {
+                await mutateResultsAtomically((serverList) => serverList.filter(r => !shouldDeleteFn(r)));
+            } catch (err) {
+                if (!isFirestoreQuotaError(err)) {
+                    console.warn('Info pembersihan results/data lama:', err?.message || err);
+                }
+            }
+        }
     };
 
     const flushPendingExamSubmissions = async () => {
@@ -2500,6 +2548,25 @@ export default function App({ defaultLogin = 'student', onBack }) {
                     await setDoc(doc(db, 'liveStatus', 'data'), { data: sanitizeFirestorePayload(payload) }, { merge: true });
                     continue;
                 }
+                // Auto-chunking Bank Soal (`questions`) jika melampaui ~750 KB agar TIDAK PERNAH mentok batas 1 MB dokumen Firestore
+                if (key === 'questions' && Array.isArray(payload)) {
+                    const cleanQs = sanitizeFirestorePayload(payload);
+                    const totalBytesApprox = JSON.stringify(cleanQs).length;
+                    if (totalBytesApprox <= 750000) {
+                        await setDoc(doc(db, 'questions', 'data'), { data: cleanQs, chunkCount: 1 });
+                    } else {
+                        const CHUNK_SIZE = 450;
+                        const chunks = [];
+                        for (let i = 0; i < cleanQs.length; i += CHUNK_SIZE) {
+                            chunks.push(cleanQs.slice(i, i + CHUNK_SIZE));
+                        }
+                        await setDoc(doc(db, 'questions', 'data'), { data: chunks[0] || [], chunkCount: chunks.length });
+                        for (let cIdx = 1; cIdx < chunks.length; cIdx += 1) {
+                            await setDoc(doc(db, 'questions', `chunk_${cIdx}`), { chunkIndex: cIdx, data: chunks[cIdx] });
+                        }
+                    }
+                    continue;
+                }
                 // Firestore menolak nested array langsung & dokumen > 1 MB; siapkan payload aman jika key === 'stimuli'
                 if (key === 'stimuli' && Array.isArray(payload)) {
                     for (const st of payload) {
@@ -2541,6 +2608,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         }, 3000);
 
         // Koleksi referensi utama yang jarang berubah selama ujian berlangsung
+        // (`questions` dan `stimuli` dibaca via 1 listener koleksi di bawah agar mendukung auto-chunking & bebas duplikasi read)
         const collections = [
             { key: 'activeExams', setter: setActiveExams, init: [] },
             { key: 'schoolData', setter: setSchoolData, init: EMPTY_SCHOOL_FALLBACK },
@@ -2548,9 +2616,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
             { key: 'teachers', setter: setTeachers, init: [] },
             { key: 'classes', setter: setClasses, init: [] },
             { key: 'subjects', setter: setSubjects, init: [] },
-            { key: 'students', setter: setStudents, init: [] },
-            { key: 'questions', setter: setQuestions, init: [] },
-            { key: 'stimuli', setter: setStimuli, init: [] }
+            { key: 'students', setter: setStudents, init: [] }
         ];
 
         const unsubs = collections.map(({ key, setter, init }) => {
@@ -2616,43 +2682,90 @@ export default function App({ defaultLogin = 'student', onBack }) {
             );
         });
 
-        // Listener tambahan untuk dokumen shard gambar `media_<id>` pada koleksi `stimuli`
-        const unsubStimMedia = onSnapshot(
-            collection(db, 'stimuli'),
+        // 1 Listener terpadu untuk `questions` (mendukung `data` + `chunk_1..N` otomatis jika Bank Soal > 1.000 soal)
+        const unsubQuestionsCol = onSnapshot(
+            collection(db, 'questions'),
             (colSnap) => {
-                let updatedMedia = false;
+                let mainChunk = [];
+                let declaredChunkCount = 1;
+                const extraChunks = [];
                 colSnap.forEach((docItem) => {
-                    if (docItem.id.startsWith('media_')) {
-                        const dVal = docItem.data();
-                        const sKey = String(dVal?.id || docItem.id.replace(/^media_/, ''));
-                        if (sKey && dVal?.imageUrl && stimulusMediaMapRef.current.get(sKey) !== dVal.imageUrl) {
-                            stimulusMediaMapRef.current.set(sKey, dVal.imageUrl);
-                            updatedMedia = true;
+                    if (docItem.id === 'data') {
+                        const raw = docItem.data();
+                        if (Array.isArray(raw?.data)) mainChunk = raw.data;
+                        if (Number(raw?.chunkCount) > 1) declaredChunkCount = Number(raw.chunkCount);
+                    } else if (docItem.id.startsWith('chunk_')) {
+                        const idx = parseInt(docItem.id.replace('chunk_', ''), 10);
+                        const raw = docItem.data();
+                        if (!isNaN(idx) && Array.isArray(raw?.data)) {
+                            extraChunks.push({ idx, data: raw.data });
                         }
                     }
                 });
-                if (updatedMedia) {
-                    setStimuli((prev) => {
-                        const next = hydrateStimuliList(prev);
-                        setCachedData('stimuli', next);
-                        return next;
-                    });
-                }
+                extraChunks.sort((a, b) => a.idx - b.idx);
+                const mergedQs = [...mainChunk];
+                extraChunks.forEach((ch) => {
+                    if (ch.idx < declaredChunkCount) {
+                        mergedQs.push(...ch.data);
+                    }
+                });
+                setCachedData('questions', mergedQs);
+                setQuestions(mergedQs);
+                dbLoadedKeys.current.add('questions');
+                if (dbLoadedKeys.current.size >= DB_TOTAL_COLLECTIONS) setDbLoaded(true);
             },
-            () => {
-                // Abaikan dengan aman jika aturan baca koleksi dibatasi hanya ke dokumen `data`
+            (err) => {
+                console.error('[Firestore] Gagal membaca questions:', err?.message);
+                dbLoadedKeys.current.add('questions');
+                if (dbLoadedKeys.current.size >= DB_TOTAL_COLLECTIONS) setDbLoaded(true);
+            }
+        );
+
+        // 1 Listener terpadu untuk `stimuli` (`data` + `media_<id>` dalam satu langganan tanpa baca ganda!)
+        const unsubStimMedia = onSnapshot(
+            collection(db, 'stimuli'),
+            (colSnap) => {
+                let rawStimData = null;
+                colSnap.forEach((docItem) => {
+                    if (docItem.id === 'data') {
+                        const d = docItem.data()?.data;
+                        rawStimData = Array.isArray(d) ? d : [];
+                    } else if (docItem.id.startsWith('media_')) {
+                        const dVal = docItem.data();
+                        const sKey = String(dVal?.id || docItem.id.replace(/^media_/, ''));
+                        if (sKey && dVal?.imageUrl) {
+                            stimulusMediaMapRef.current.set(sKey, dVal.imageUrl);
+                        }
+                    }
+                });
+                if (rawStimData !== null) {
+                    const hydrated = hydrateStimuliList(rawStimData);
+                    setCachedData('stimuli', hydrated);
+                    setStimuli(hydrated);
+                } else {
+                    setStimuli((prev) => hydrateStimuliList(prev));
+                }
+                dbLoadedKeys.current.add('stimuli');
+                if (dbLoadedKeys.current.size >= DB_TOTAL_COLLECTIONS) setDbLoaded(true);
+            },
+            (err) => {
+                console.error('[Firestore] Gagal membaca stimuli:', err?.message);
+                dbLoadedKeys.current.add('stimuli');
+                if (dbLoadedKeys.current.size >= DB_TOTAL_COLLECTIONS) setDbLoaded(true);
             }
         );
 
         return () => {
             clearTimeout(safetyTimeout);
+            unsubQuestionsCol();
             unsubStimMedia();
             unsubs.forEach(unsub => unsub());
         };
     }, []);
 
     // Listener SELEKTIF & HEMAT KUOTA (>99% penghematan Read Firestore):
-    // - `results` HANYA didengarkan oleh Admin & Guru (perangkat siswa tidak ikut mengunduh seluruh nilai sekolah).
+    // - `results` (gabungan `data` lama + dokumen mandiri `sub_*` baru) HANYA didengarkan oleh Admin & Guru!
+    //   Saat siswa selesai ujian, hanya 1 dokumen kecil `sub_*` yang dipancarkan ke Guru/Admin (1 Read!).
     // - `liveStatus` HANYA didengarkan oleh Admin/Guru (Pengawas) ATAU siswa yang sedang di layar `locked` menunggu reset pengawas!
     useEffect(() => {
         const activeUnsubs = [];
@@ -2661,23 +2774,51 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
         if (isEducator) {
             const unsubResults = onSnapshot(
-                doc(db, 'results', 'data'),
-                (docSnap) => {
-                    let finalData = docSnap.exists() && Array.isArray(docSnap.data()?.data)
-                        ? docSnap.data().data
-                        : [];
-                    const pendingLocal = readPendingSubmissionsQueue();
-                    if (pendingLocal.length > 0) {
-                        const serverUids = new Set(finalData.map(r => r?.submissionUid).filter(Boolean));
-                        const missingLocal = pendingLocal.filter(p => p?.submissionUid && !serverUids.has(p.submissionUid));
-                        if (missingLocal.length > 0) {
-                            finalData = [...finalData, ...missingLocal];
+                collection(db, 'results'),
+                (colSnap) => {
+                    let legacyArray = [];
+                    const subDocs = [];
+                    colSnap.forEach((docItem) => {
+                        if (docItem.id === 'data') {
+                            const arr = docItem.data()?.data;
+                            if (Array.isArray(arr)) {
+                                legacyArray = arr.map(r => ({ ...r, _docId: 'data' }));
+                            }
+                        } else if (docItem.id.startsWith('sub_')) {
+                            const rObj = docItem.data();
+                            if (rObj && typeof rObj === 'object' && rObj.studentName !== undefined) {
+                                subDocs.push({ ...rObj, _docId: docItem.id });
+                            }
                         }
-                    }
+                    });
+
+                    // Gabungkan tanpa duplikat (utamakan dokumen mandiri `sub_*` yang paling mutakhir)
+                    const byKey = new Map();
+                    legacyArray.forEach((r) => {
+                        const k = r?.submissionUid || `id_${r?.id}_${r?.studentId}`;
+                        byKey.set(k, r);
+                    });
+                    subDocs.forEach((r) => {
+                        const k = r?.submissionUid || `id_${r?.id}_${r?.studentId}`;
+                        byKey.set(k, r);
+                    });
+
+                    const pendingLocal = readPendingSubmissionsQueue();
+                    pendingLocal.forEach((p) => {
+                        if (!p) return;
+                        const k = p.submissionUid || `id_${p.id}_${p.studentId}`;
+                        if (!byKey.has(k)) {
+                            byKey.set(k, p);
+                        }
+                    });
+
+                    const finalData = Array.from(byKey.values()).sort(
+                        (a, b) => Number(a?.submittedTimestamp || a?.id || 0) - Number(b?.submittedTimestamp || b?.id || 0)
+                    );
                     setCachedData('results', finalData);
                     setResults(finalData);
                 },
-                (err) => console.error('[Firestore] Gagal membaca results:', err?.message)
+                (err) => console.error('[Firestore] Gagal membaca koleksi results:', err?.message)
             );
             activeUnsubs.push(unsubResults);
         }
@@ -3036,12 +3177,23 @@ export default function App({ defaultLogin = 'student', onBack }) {
                         };
                     }
 
-                    // Rotasi token otomatis tepat setelah 11 menit (660.000 ms)
-                    if (now - Number(ex.tokenUpdatedAt) >= TOKEN_ROTATION_INTERVAL_MS) {
+                    // Proteksi jam sistem komputer berbeda (misal selisih WIB vs WITA manual):
+                    // Catat waktu monotonik browser saat token pertama kali terlihat agar tidak terjadi rotasi beruntun!
+                    const exKey = `${ex.sessionId || ex.subjectId}_${ex.token}`;
+                    const perfNow = typeof performance !== 'undefined' ? performance.now() : now;
+                    if (!tokenMonotonicGuardRef.current.has(exKey)) {
+                        tokenMonotonicGuardRef.current.set(exKey, perfNow);
+                    }
+                    const seenElapsedPerf = perfNow - (tokenMonotonicGuardRef.current.get(exKey) || perfNow);
+
+                    // Rotasi token otomatis tepat setelah 11 menit (660.000 ms) DAN minimal sudah berjalan >= 60 detik di sesi ini
+                    if (now - Number(ex.tokenUpdatedAt) >= TOKEN_ROTATION_INTERVAL_MS && seenElapsedPerf >= 60000) {
                         changed = true;
+                        const nextTok = generateUniqueExamToken(ex.token);
+                        tokenMonotonicGuardRef.current.set(`${ex.sessionId || ex.subjectId}_${nextTok}`, perfNow);
                         return {
                             ...ex,
-                            token: generateUniqueExamToken(ex.token),
+                            token: nextTok,
                             tokenUpdatedAt: now
                         };
                     }
@@ -3503,16 +3655,14 @@ export default function App({ defaultLogin = 'student', onBack }) {
         setSubjects(nextSubjects);
         const okMain = await updateGlobalState({ students: nextStudents, subjects: nextSubjects });
         try {
-            await mutateResultsAtomically((serverList) =>
-                serverList.filter(r => {
-                    if ((r.schoolId || masterSchoolId) !== sId) return true;
-                    const rCls = String(r.class || '').trim();
-                    if (rCls && !activeClassSet.has(rCls)) return false;
-                    const byId = r.studentId !== undefined && r.studentId !== null && validIds.has(String(r.studentId));
-                    const byName = validNameKeys.has(`${rCls.toLowerCase()}||${String(r.studentName || '').trim().toLowerCase()}`);
-                    return byId || byName;
-                })
-            );
+            await deleteResultsWhereReliably((r) => {
+                if ((r.schoolId || masterSchoolId) !== sId) return false;
+                const rCls = String(r.class || '').trim();
+                if (rCls && !activeClassSet.has(rCls)) return true;
+                const byId = r.studentId !== undefined && r.studentId !== null && validIds.has(String(r.studentId));
+                const byName = validNameKeys.has(`${rCls.toLowerCase()}||${String(r.studentName || '').trim().toLowerCase()}`);
+                return !byId && !byName;
+            });
             if (okMain) {
                 showToast("Seluruh residu siswa, kelas, & hasil ujian lama yang sudah dihapus berhasil dibersihkan dari server!", "success");
             }
@@ -4493,14 +4643,23 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
                 const targetResultId = studentResult.id;
                 const targetResultUid = studentResult.submissionUid || null;
-                setResults(p => p.map(r => r.id === targetResultId ? { ...r, totalWeight: resolvedTotalWeight, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true } : r));
-                mutateResultsAtomically((serverList) =>
-                    serverList.map(r =>
-                        (r.id === targetResultId || (targetResultUid && r.submissionUid === targetResultUid))
-                            ? { ...r, totalWeight: resolvedTotalWeight, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true }
-                            : r
-                    )
-                ).catch((err) => console.error('Gagal menyimpan verifikasi nilai secara atomik:', err));
+                const updatedFields = { totalWeight: resolvedTotalWeight, earnedTotal: newEarnedTotal, score: newScore, earnedScores: newEarnedScores, verified: true };
+                const updatedItem = { ...studentResult, ...updatedFields };
+                setResults(p => p.map(r => r.id === targetResultId ? updatedItem : r));
+
+                const docId = studentResult._docId || (targetResultUid ? (targetResultUid.startsWith('sub_') ? targetResultUid : `sub_${targetResultUid}`) : null);
+                if (docId && docId.startsWith('sub_')) {
+                    setDoc(doc(db, 'results', docId), sanitizeFirestorePayload({ ...updatedItem, _docId: docId }))
+                        .catch((err) => console.error('Gagal menyimpan verifikasi nilai dokumen mandiri:', err));
+                } else {
+                    mutateResultsAtomically((serverList) =>
+                        serverList.map(r =>
+                            (r.id === targetResultId || (targetResultUid && r.submissionUid === targetResultUid))
+                                ? { ...r, ...updatedFields }
+                                : r
+                        )
+                    ).catch((err) => console.error('Gagal menyimpan verifikasi nilai secara atomik:', err));
+                }
             }
         }
         setModalOpen(false); setEditingItem(null); showToast("Data berhasil disimpan!");
@@ -4513,11 +4672,9 @@ export default function App({ defaultLogin = 'student', onBack }) {
         if (type === 'student') {
             const targetSt = (Array.isArray(students) ? students : []).find(i => String(i.id) === String(id));
             setStudents(p => { const next = p.filter(i => String(i.id) !== String(id)); updateGlobalState({ students: next }); return next; });
-            // Cascade Delete: bersihkan pula seluruh riwayat nilai & liveStatus siswa yang dihapus agar tidak muncul lagi saat Live Ujian
-            setResults(p => p.filter(r => String(r.studentId) !== String(id) && !(targetSt && r.class === targetSt.class && r.studentName === targetSt.name)));
-            mutateResultsAtomically((serverList) =>
-                serverList.filter(r => String(r.studentId) !== String(id) && !(targetSt && r.class === targetSt.class && r.studentName === targetSt.name))
-            ).catch(() => { });
+            const matchStudentResult = (r) => String(r?.studentId) === String(id) || Boolean(targetSt && r?.class === targetSt.class && r?.studentName === targetSt.name);
+            deleteResultsWhereReliably(matchStudentResult);
+            setResults(p => p.filter(r => !matchStudentResult(r)));
             removeLiveStatusEntry(id);
         }
         if (type === 'class') {
@@ -4561,10 +4718,9 @@ export default function App({ defaultLogin = 'student', onBack }) {
             });
 
             if (clsName) {
-                setResults(p => p.filter(r => !((r.schoolId || masterSchoolId) === clsSchoolId && String(r.class || '').trim() === clsName)));
-                mutateResultsAtomically((serverList) =>
-                    serverList.filter(r => !((r.schoolId || masterSchoolId) === clsSchoolId && String(r.class || '').trim() === clsName))
-                ).catch(() => { });
+                const matchClsResult = (r) => (r?.schoolId || masterSchoolId) === clsSchoolId && String(r?.class || '').trim() === clsName;
+                deleteResultsWhereReliably(matchClsResult);
+                setResults(p => p.filter(r => !matchClsResult(r)));
             }
             removedStudentIds.forEach(sid => removeLiveStatusEntry(sid));
         }
@@ -4577,8 +4733,8 @@ export default function App({ defaultLogin = 'student', onBack }) {
             setQuestions(nextQs);
             setActiveExams(nextActive);
             updateGlobalState({ subjects: nextSubs, questions: nextQs, activeExams: nextActive });
+            deleteResultsWhereReliably(r => String(r?.subjectId) === targetSubKey);
             setResults(p => p.filter(r => String(r.subjectId) !== targetSubKey));
-            mutateResultsAtomically((serverList) => serverList.filter(r => String(r.subjectId) !== targetSubKey)).catch(() => { });
         }
         if (type === 'school') {
             const targetSchool = (Array.isArray(schools) ? schools : []).find(s => s.id === id);
@@ -4616,13 +4772,8 @@ export default function App({ defaultLogin = 'student', onBack }) {
             const targetItem = (Array.isArray(results) ? results : []).find(i => i.id === id);
             const sid = targetItem?.studentId ?? null;
             const targetUid = targetItem?.submissionUid || null;
+            deleteResultsWhereReliably(i => i.id === id || Boolean(targetUid && i.submissionUid === targetUid));
             setResults(p => p.filter(i => i.id !== id));
-            mutateResultsAtomically((serverList) =>
-                serverList.filter(i => i.id !== id && (!targetUid || i.submissionUid !== targetUid))
-            ).catch((err) => console.error('Gagal menghapus nilai secara atomik:', err));
-            if (targetUid) {
-                deleteDoc(doc(db, 'exam_submissions', targetUid)).catch(() => { });
-            }
             if (sid !== null && sid !== undefined) {
                 removeLiveStatusEntry(sid);
             }
