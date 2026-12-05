@@ -8,6 +8,8 @@ import QrScannerModal, { StudentQrImage } from './components/QrScannerModal';
 import StudentCardsManager from './components/StudentCardsManager';
 import CollectiveAnalysisDashboard, { StudentAnswerDetailView } from './components/CollectiveAnalysisDashboard';
 import {
+    APP_VERSION,
+    APP_VERSION_LABEL,
     DEFAULT_TYPE_WEIGHTS,
     QUESTION_TYPE_META,
     ALL_QUESTION_TYPE_IDS,
@@ -6186,8 +6188,12 @@ Aturan Penting:
                 onScanSuccess={handleQrLoginScanned}
             />
 
-            <div className="w-full text-center mt-8 text-[11px] font-semibold text-slate-400 z-10">
-                e-Quest MfyTech CBT Platform &copy; {new Date().getFullYear()} • Solusi Terpadu Lintas Satuan Pendidikan
+            <div className="w-full text-center mt-8 text-[11px] font-semibold text-slate-400 z-10 flex flex-wrap items-center justify-center gap-2">
+                <span>e-Quest MfyTech CBT Platform &copy; {new Date().getFullYear()}</span>
+                <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-extrabold text-[10px]">
+                    {APP_VERSION_LABEL}
+                </span>
+                <span className="hidden sm:inline">• Solusi Terpadu Lintas Satuan Pendidikan</span>
             </div>
         </div>
     );
@@ -7914,8 +7920,9 @@ Aturan Penting:
                         <img src={EQUEST_LOGO} alt="e-Quest" className="w-full h-full object-contain" />
                     </div>
                     <div>
-                        <h1 className="font-extrabold text-xs text-slate-800 leading-tight">
-                            e-<span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-600 to-purple-600">Quest</span> <span className="text-indigo-600 font-black">MfyTech</span>
+                        <h1 className="font-extrabold text-xs text-slate-800 leading-tight flex items-center gap-1">
+                            <span>e-<span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-600 to-purple-600">Quest</span> <span className="text-indigo-600 font-black">MfyTech</span></span>
+                            <span className="text-[9px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.2 rounded-md">{APP_VERSION}</span>
                         </h1>
                         <p className="text-[10px] text-slate-400 font-medium truncate max-w-[110px]">{currentUser?.name || 'Edukator'}</p>
                     </div>
@@ -7969,7 +7976,10 @@ Aturan Penting:
                     </div>
                     {sidebarExpanded && (
                         <div className="flex-1 min-w-0">
-                            <h2 className="font-bold text-slate-800 leading-tight text-sm truncate">{currentUser?.name || 'Edukator'}</h2>
+                            <div className="flex items-center justify-between gap-1.5">
+                                <h2 className="font-bold text-slate-800 leading-tight text-sm truncate">{currentUser?.name || 'Edukator'}</h2>
+                                <span className="shrink-0 text-[9px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded-md">{APP_VERSION}</span>
+                            </div>
                             <p className="text-[10px] text-indigo-500 uppercase font-bold tracking-wider mt-0.5">
                                 {currentUser?.isSuperAdmin ? 'Super Administrator' : (role === 'admin' ? 'Administrator' : 'Guru')}
                             </p>

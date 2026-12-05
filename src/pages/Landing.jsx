@@ -11,6 +11,7 @@ import {
   QrCode, Timer, Printer, BrainCircuit, FileSpreadsheet
 } from 'lucide-react';
 import PwaInstallPrompt from '../components/PwaInstallPrompt';
+import { APP_VERSION, APP_VERSION_LABEL } from '../utils/examEngine';
 
 const LOGO = "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhkZZ6nl3Pq7mFou917u9D1yJnyd4AmsDSQI4VyCjaktVQOk6Yj0teuLBiiyBeiyyKhhbBRC5SJW9Ml6QZZ5vlH-ZlR1lrrKO6auMpiFZrs_DC-VINjninMxAh57pj7yVza53Z2qgyUKiGw8RWviLJ8_Cvl_DamdXJG_OVk_CYc8iwVa4BReULUElQxinWK/s16000/logo%20e-quest.png";
 
@@ -447,7 +448,7 @@ export default function Landing({ onEnterApp }) {
                   <img src={LOGO} alt="Logo" className="w-7 h-7 object-contain" />
                   <div>
                     <span className="font-display font-extrabold text-sm text-slate-900 block">e-Quest MfyTech</span>
-                    <span className="text-[11px] text-slate-500 font-medium">Smart CBT & TKA Platform</span>
+                    <span className="text-[11px] text-slate-500 font-medium">Smart CBT &amp; TKA Platform {APP_VERSION}</span>
                   </div>
                 </div>
                 <button onClick={() => setMobileMenuOpen(false)} className="p-1.5 rounded-full text-slate-400 hover:text-slate-600 cursor-pointer"><X size={18} /></button>
@@ -516,7 +517,7 @@ export default function Landing({ onEnterApp }) {
                 e-Quest versi
               </span>
               <span className="text-[10px] sm:text-[11px] font-extrabold text-white bg-gradient-to-r from-indigo-600 to-purple-600 px-2.5 py-0.5 rounded-full shadow-2xs">
-                v3.5 Pro TKA
+                {APP_VERSION_LABEL}
               </span>
             </motion.div>
 
@@ -987,7 +988,7 @@ export default function Landing({ onEnterApp }) {
       <section className="relative z-10 px-4 sm:px-6 lg:px-10 max-w-7xl 2xl:max-w-[1440px] mx-auto mb-20 sm:mb-28">
         <div className="text-center mb-10 sm:mb-12">
           <span className="text-[11px] sm:text-xs font-extrabold uppercase tracking-[0.14em] text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-3.5 py-1 rounded-full inline-block">
-            Kapabilitas Inti v3.5
+            Kapabilitas Inti {APP_VERSION}
           </span>
           <h2 className="font-display text-2xl sm:text-3xl md:text-4xl font-extrabold text-slate-900 tracking-[-0.02em] mt-3">
             Dirancang Presisi untuk Kebutuhan Sekolah Nyata
@@ -1108,7 +1109,7 @@ export default function Landing({ onEnterApp }) {
               </div>
 
               <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-bold text-slate-400 group-hover:text-indigo-600 transition-colors">
-                <span>e-Quest v3.5 Ready</span>
+                <span>e-Quest {APP_VERSION} Ready</span>
                 <ChevronRight size={16} className="group-hover:translate-x-1 transition-transform" />
               </div>
             </motion.div>
@@ -1382,7 +1383,7 @@ export default function Landing({ onEnterApp }) {
             <img src={LOGO} alt="e-Quest Logo" className="w-7 h-7 object-contain" />
             <div className="font-display font-bold text-slate-800 text-sm sm:text-base">
               e-Quest <span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-600 to-purple-600 font-extrabold">MfyTech</span>
-              <span className="font-sans text-slate-400 font-medium text-xs ml-1.5 hidden sm:inline">• Smart CBT & TKA Platform v3.5</span>
+              <span className="font-sans text-slate-400 font-medium text-xs ml-1.5 hidden sm:inline">• Smart CBT &amp; TKA Platform {APP_VERSION}</span>
             </div>
           </div>
           <p className="text-xs sm:text-[13px] font-medium text-slate-500">

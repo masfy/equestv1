@@ -1,5 +1,8 @@
 // Mesin Normalisasi, Pengacakan Aman (origIdx), Bobot Poin Tipe Soal, Penilaian Proporsional, & Analisis Kolektif CBT
 
+export const APP_VERSION = 'v3.8';
+export const APP_VERSION_LABEL = 'v3.8 Pro TKA';
+
 const round2 = (num) => Math.round((Number(num) || 0) * 100) / 100;
 
 export const DEFAULT_TYPE_WEIGHTS = {

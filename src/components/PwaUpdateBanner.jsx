@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { RefreshCw, Sparkles, X } from 'lucide-react';
+import { APP_VERSION_LABEL } from '../utils/examEngine';
 
 export default function PwaUpdateBanner() {
     const [isUpdating, setIsUpdating] = useState(false);
@@ -94,10 +95,10 @@ export default function PwaUpdateBanner() {
                     </div>
                     <div>
                         <h4 className="font-extrabold text-xs sm:text-sm text-white leading-snug">
-                            Pembaruan e-Quest Tersedia!
+                            Pembaruan e-Quest ({APP_VERSION_LABEL}) Tersedia!
                         </h4>
                         <p className="text-[11px] text-slate-300 font-medium leading-relaxed mt-0.5">
-                            Versi terbaru siap dipasang. Klik perbarui agar aplikasi otomatis memuat pembaruan terbaru.
+                            Versi terbaru {APP_VERSION_LABEL} siap dipasang. Klik perbarui agar aplikasi otomatis memuat pembaruan terbaru.
                         </p>
                     </div>
                 </div>
