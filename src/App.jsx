@@ -1542,7 +1542,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
     }, [defaultLogin]);
     const [dbLoaded, setDbLoaded] = useState(false);
     const dbLoadedKeys = useRef(new Set());
-    const DB_TOTAL_COLLECTIONS = 11;
+    const DB_TOTAL_COLLECTIONS = 9;
 
     // State awal dengan cache lokal — seluruh data asli disinkronkan langsung dari Cloud Firestore
     const [schoolData, setSchoolData] = useState(() => getCachedData('schoolData', EMPTY_SCHOOL_FALLBACK));
@@ -1644,7 +1644,17 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const [studentStep, setStudentStep] = useState('token');
     const [studentScore, setStudentScore] = useState(0);
     const [resultSyncState, setResultSyncState] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'retrying'
+    const [resultSyncErrorType, setResultSyncErrorType] = useState(null); // null | 'network' | 'quota'
     const [lastSubmittedRecord, setLastSubmittedRecord] = useState(null);
+    const [pendingQueueCount, setPendingQueueCount] = useState(() => {
+        try {
+            const raw = localStorage.getItem('equest_pending_submissions_v1');
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed.length : 0;
+        } catch (_) {
+            return 0;
+        }
+    });
     const [currentExamSubject, setCurrentExamSubject] = useState(null);
     const [examAnswers, setExamAnswers] = useState({});
     const [currentQIndex, setCurrentQIndex] = useState(0);
@@ -1654,6 +1664,8 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const examFinishHandlerRef = useRef(null);
     const examSubmittingGuardRef = useRef(false);
     const currentAttemptStartedAtRef = useRef(0);
+    const lastLiveWriteAtRef = useRef(0);
+    const isQuotaExhaustedRef = useRef(false);
     const isFlushingPendingRef = useRef(false);
     const examScrollContainerRef = useRef(null);
     const wakeLockSentinelRef = useRef(null);
@@ -2050,16 +2062,108 @@ export default function App({ defaultLogin = 'student', onBack }) {
         }
     };
 
+    const isFirestoreQuotaError = (err) => {
+        const code = String(err?.code || '').toLowerCase();
+        const msg = String(err?.message || '').toLowerCase();
+        return code.includes('resource-exhausted') || msg.includes('resource_exhausted') || msg.includes('quota exceeded');
+    };
+
     const writePendingSubmissionsQueue = (queueList = []) => {
         try {
             if (!Array.isArray(queueList) || queueList.length === 0) {
                 localStorage.removeItem(PENDING_SUBMISSIONS_STORAGE_KEY);
+                setPendingQueueCount(0);
             } else {
                 localStorage.setItem(PENDING_SUBMISSIONS_STORAGE_KEY, JSON.stringify(queueList));
+                setPendingQueueCount(queueList.length);
             }
         } catch (e) {
             console.error('Gagal menyimpan antrean lokal nilai:', e);
         }
+    };
+
+    const downloadPendingSubmissionsBackup = (specificRecord = null) => {
+        const queue = readPendingSubmissionsQueue();
+        const items = specificRecord
+            ? (queue.some(q => q.submissionUid === specificRecord.submissionUid) ? queue : [specificRecord, ...queue])
+            : queue;
+        if (!Array.isArray(items) || items.length === 0) {
+            showToast("Tidak ada data nilai tertunda di perangkat ini.", "info");
+            return;
+        }
+        const primary = specificRecord || items[items.length - 1];
+        const safeName = String(primary?.studentName || 'Peserta').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const safeCls = String(primary?.class || 'Kelas').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const safeSub = String(primary?.subject || 'Mapel').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const payload = {
+            format: 'equest_exam_backup_v1',
+            exportedAt: new Date().toISOString(),
+            count: items.length,
+            submissions: items
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `Bukti_Nilai_${safeName}_${safeCls}_${safeSub}.json`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast("Berkas Bukti Nilai resmi berhasil diunduh! Serahkan berkas ini kepada Guru/Pengawas jika server masih penuh.", "success");
+    };
+
+    const handleImportResultBackupFiles = async (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        if (files.length === 0) return;
+
+        let importedItems = [];
+        for (const file of files) {
+            try {
+                const text = await file.text();
+                const parsed = JSON.parse(text);
+                if (Array.isArray(parsed?.submissions)) {
+                    importedItems.push(...parsed.submissions);
+                } else if (Array.isArray(parsed)) {
+                    importedItems.push(...parsed);
+                } else if (parsed && typeof parsed === 'object' && parsed.studentName && parsed.score !== undefined) {
+                    importedItems.push(parsed);
+                }
+            } catch (err) {
+                console.error('Gagal membaca berkas bukti nilai:', file.name, err);
+            }
+        }
+
+        if (importedItems.length === 0) {
+            showToast("Berkas tidak berisi data Bukti Nilai e-Quest yang valid!", "error");
+            return;
+        }
+
+        let addedCount = 0;
+        setResults((prev) => {
+            const copy = Array.isArray(prev) ? [...prev] : [];
+            importedItems.forEach((item) => {
+                const uid = item.submissionUid || `sub_${item.studentId}_${item.id}`;
+                const cleanItem = { ...item, submissionUid: uid };
+                const existIdx = copy.findIndex(r =>
+                    (r?.submissionUid && r.submissionUid === uid) ||
+                    (Number(r?.id) === Number(cleanItem.id) && String(r?.studentId) === String(cleanItem.studentId))
+                );
+                if (existIdx >= 0) {
+                    copy[existIdx] = { ...copy[existIdx], ...cleanItem };
+                } else {
+                    copy.push(cleanItem);
+                    addedCount += 1;
+                }
+                enqueuePendingSubmission(cleanItem);
+            });
+            setCachedData('results', copy);
+            return copy;
+        });
+
+        showToast(`Berhasil memuat ${importedItems.length} data nilai siswa (${addedCount} baru)! Data siap dilihat/diunduh & akan disinkronkan ke server.`, "success");
+        flushPendingExamSubmissions();
     };
 
     const enqueuePendingSubmission = (record) => {
@@ -2082,12 +2186,21 @@ export default function App({ defaultLogin = 'student', onBack }) {
     };
 
     /**
-     * Pembaruan status live siswa secara ATOMIK per ID peserta (`{ merge: true }`),
-     * sehingga perangkat satu siswa TIDAK PERNAH menimpa status siswa lain menjadi Offline/Mengerjakan.
+     * Pembaruan status live siswa secara ATOMIK & HEMAT KUOTA (`{ merge: true }`),
+     * mencegah penimpaan antar-siswa sekaligus menghentikan retry jika kuota harian Firestore sedang habis.
      */
-    const upsertLiveStatusEntries = async (entriesMap = {}) => {
+    const upsertLiveStatusEntries = async (entriesMap = {}, options = {}) => {
         const ids = Object.keys(entriesMap || {});
         if (ids.length === 0) return;
+
+        const nowTs = Date.now();
+        const isCritical = Boolean(options.critical);
+        if (!isCritical && ids.length === 1 && nowTs - lastLiveWriteAtRef.current < 12000) {
+            // Update state lokal saja tanpa membebani kuota tulis server untuk event berdekatan
+            setLiveStatus(prev => ({ ...prev, ...entriesMap }));
+            return;
+        }
+        lastLiveWriteAtRef.current = nowTs;
 
         const normalizedPatch = {};
         ids.forEach((sid) => {
@@ -2106,21 +2219,28 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 resetAt: raw.resetAt ?? null,
                 finishedAt: raw.finishedAt ?? null,
                 score: raw.score ?? null,
-                time: raw.time || Date.now()
+                time: raw.time || nowTs
             };
         });
 
         setLiveStatus(prev => ({ ...prev, ...normalizedPatch }));
 
-        for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (isQuotaExhaustedRef.current && !isCritical) return;
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
-                await setDoc(doc(db, 'liveStatus', 'data'), { data: normalizedPatch }, { merge: true });
+                await setDoc(doc(db, 'liveStatus', 'data'), { data: sanitizeFirestorePayload(normalizedPatch) }, { merge: true });
+                isQuotaExhaustedRef.current = false;
                 return;
             } catch (err) {
-                if (attempt === 2) {
+                if (isFirestoreQuotaError(err)) {
+                    isQuotaExhaustedRef.current = true;
+                    return;
+                }
+                if (attempt === 1) {
                     console.error('Gagal memperbarui liveStatus peserta:', err);
                 } else {
-                    await new Promise(res => setTimeout(res, 600 * (attempt + 1)));
+                    await new Promise(res => setTimeout(res, 800));
                 }
             }
         }
@@ -2154,9 +2274,11 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 ? [...snap.data().data]
                 : [];
             const updatedList = mutatorFn(serverList);
-            committedList = Array.isArray(updatedList) ? updatedList : serverList;
+            const rawFinal = Array.isArray(updatedList) ? updatedList : serverList;
+            committedList = sanitizeFirestorePayload(rawFinal);
             transaction.set(resultsRef, { data: committedList });
         });
+        isQuotaExhaustedRef.current = false;
         if (Array.isArray(committedList)) {
             setCachedData('results', committedList);
             setResults(committedList);
@@ -2167,75 +2289,83 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const commitResultRecordToServer = async (record) => {
         if (!record) return false;
         const uid = record.submissionUid || `sub_${record.studentId}_${record.id}`;
+        const cleanRec = sanitizeFirestorePayload({ ...record, submissionUid: uid });
 
         await mutateResultsAtomically((serverList) => {
             const existingIdx = serverList.findIndex(r =>
                 (r?.submissionUid && r.submissionUid === uid) ||
-                (Number(r?.id) === Number(record.id) && String(r?.studentId) === String(record.studentId))
+                (Number(r?.id) === Number(cleanRec.id) && String(r?.studentId) === String(cleanRec.studentId))
             );
             if (existingIdx >= 0) {
                 const copy = [...serverList];
                 copy[existingIdx] = {
                     ...copy[existingIdx],
-                    ...record,
+                    ...cleanRec,
                     id: copy[existingIdx].id,
-                    verified: copy[existingIdx].verified ?? record.verified
+                    verified: copy[existingIdx].verified ?? cleanRec.verified
                 };
                 return copy;
             }
             const usedIds = new Set(serverList.map(r => Number(r?.id)));
-            let safeId = Number(record.id) || Date.now();
+            let safeId = Number(cleanRec.id) || Date.now();
             while (usedIds.has(safeId)) {
                 safeId += 1;
             }
-            return [...serverList, { ...record, id: safeId, submissionUid: uid }];
+            return [...serverList, { ...cleanRec, id: safeId, submissionUid: uid }];
         });
 
-        // Cadangan dokumen individual jika aturan Firestore mengizinkan koleksi tambahan
-        try {
-            await setDoc(doc(db, 'exam_submissions', uid), { ...record, submissionUid: uid });
-        } catch (_) {
-            // Abaikan dengan aman apabila aturan keamanan Firestore membatasi nama koleksi baru
-        }
-
         await upsertLiveStatusEntries({
-            [record.studentId]: {
+            [cleanRec.studentId]: {
                 status: 'Selesai',
                 cheat: false,
                 cheatCount: 0,
                 locked: false,
-                subjectId: record.subjectId || null,
-                sessionId: record.sessionId || null,
-                finishedAt: record.submittedTimestamp || Date.now(),
-                score: record.score,
+                subjectId: cleanRec.subjectId || null,
+                sessionId: cleanRec.sessionId || null,
+                finishedAt: cleanRec.submittedTimestamp || Date.now(),
+                score: cleanRec.score,
                 time: Date.now()
             }
-        });
+        }, { critical: true });
 
         dequeuePendingSubmission(uid);
+        setResultSyncErrorType(null);
         return true;
     };
 
     const flushPendingExamSubmissions = async () => {
-        if (isFlushingPendingRef.current) return;
+        if (isFlushingPendingRef.current) return false;
         const queue = readPendingSubmissionsQueue();
-        if (queue.length === 0) return;
+        if (queue.length === 0) return true;
 
         isFlushingPendingRef.current = true;
         try {
             for (const pendingItem of queue) {
                 try {
                     await commitResultRecordToServer(pendingItem);
-                    if (lastSubmittedRecord?.submissionUid === pendingItem.submissionUid) {
+                    if (!lastSubmittedRecord || lastSubmittedRecord?.submissionUid === pendingItem.submissionUid) {
                         setResultSyncState('synced');
+                        setResultSyncErrorType(null);
                     }
                 } catch (err) {
-                    console.warn('Antrean pengiriman nilai tertunda, akan dicoba ulang otomatis:', err?.message || err);
-                    if (lastSubmittedRecord?.submissionUid === pendingItem.submissionUid) {
+                    const quotaHit = isFirestoreQuotaError(err);
+                    if (quotaHit) {
+                        isQuotaExhaustedRef.current = true;
+                        setResultSyncErrorType('quota');
+                    } else {
+                        setResultSyncErrorType('network');
+                    }
+                    console.warn('Antrean pengiriman nilai tertunda:', err?.code || '', err?.message || err);
+                    if (!lastSubmittedRecord || lastSubmittedRecord?.submissionUid === pendingItem.submissionUid) {
                         setResultSyncState('retrying');
+                    }
+                    if (quotaHit) {
+                        // Hentikan loop beruntun jika kuota harian Firestore sedang penuh agar tidak memperberat kuota
+                        return false;
                     }
                 }
             }
+            return readPendingSubmissionsQueue().length === 0;
         } finally {
             isFlushingPendingRef.current = false;
         }
@@ -2389,10 +2519,16 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 }
                 await setDoc(doc(db, key, 'data'), { data: payload });
             }
+            isQuotaExhaustedRef.current = false;
             return true;
         } catch (e) {
             console.error("Firestore Write Error:", e);
-            showToast(`Gagal menyimpan perubahan ke server: ${e?.message || 'Periksa koneksi internet atau ukuran gambar.'}`, "error");
+            if (isFirestoreQuotaError(e)) {
+                isQuotaExhaustedRef.current = true;
+                showToast("Kuota tulis harian server Firebase gratis sedang penuh! Perubahan akan dapat disimpan ke server setelah kuota harian di-reset atau paket ditingkatkan.", "error");
+            } else {
+                showToast(`Gagal menyimpan perubahan ke server: ${e?.message || 'Periksa koneksi internet atau ukuran gambar.'}`, "error");
+            }
             return false;
         }
     };
@@ -2404,10 +2540,9 @@ export default function App({ defaultLogin = 'student', onBack }) {
             setDbLoaded(true);
         }, 3000);
 
+        // Koleksi referensi utama yang jarang berubah selama ujian berlangsung
         const collections = [
-            { key: 'results', setter: setResults, init: [] },
             { key: 'activeExams', setter: setActiveExams, init: [] },
-            { key: 'liveStatus', setter: setLiveStatus, init: {} },
             { key: 'schoolData', setter: setSchoolData, init: EMPTY_SCHOOL_FALLBACK },
             { key: 'schools', setter: setSchools, init: [] },
             { key: 'teachers', setter: setTeachers, init: [] },
@@ -2516,52 +2651,80 @@ export default function App({ defaultLogin = 'student', onBack }) {
         };
     }, []);
 
-    // Auto-Flush Antrean Pengiriman Nilai yang Tertunda (jika sinyal HP sempat putus saat klik Selesai)
+    // Listener SELEKTIF & HEMAT KUOTA (>99% penghematan Read Firestore):
+    // - `results` HANYA didengarkan oleh Admin & Guru (perangkat siswa tidak ikut mengunduh seluruh nilai sekolah).
+    // - `liveStatus` HANYA didengarkan oleh Admin/Guru (Pengawas) ATAU siswa yang sedang di layar `locked` menunggu reset pengawas!
+    useEffect(() => {
+        const activeUnsubs = [];
+        const isEducator = role === 'admin' || role === 'guru';
+        const isLockedStudentWaitingReset = role === 'student' && studentStep === 'locked';
+
+        if (isEducator) {
+            const unsubResults = onSnapshot(
+                doc(db, 'results', 'data'),
+                (docSnap) => {
+                    let finalData = docSnap.exists() && Array.isArray(docSnap.data()?.data)
+                        ? docSnap.data().data
+                        : [];
+                    const pendingLocal = readPendingSubmissionsQueue();
+                    if (pendingLocal.length > 0) {
+                        const serverUids = new Set(finalData.map(r => r?.submissionUid).filter(Boolean));
+                        const missingLocal = pendingLocal.filter(p => p?.submissionUid && !serverUids.has(p.submissionUid));
+                        if (missingLocal.length > 0) {
+                            finalData = [...finalData, ...missingLocal];
+                        }
+                    }
+                    setCachedData('results', finalData);
+                    setResults(finalData);
+                },
+                (err) => console.error('[Firestore] Gagal membaca results:', err?.message)
+            );
+            activeUnsubs.push(unsubResults);
+        }
+
+        if (isEducator || isLockedStudentWaitingReset) {
+            const unsubLive = onSnapshot(
+                doc(db, 'liveStatus', 'data'),
+                (docSnap) => {
+                    const data = docSnap.exists() && docSnap.data()?.data && typeof docSnap.data().data === 'object'
+                        ? docSnap.data().data
+                        : {};
+                    setCachedData('liveStatus', data);
+                    setLiveStatus(data);
+                },
+                (err) => console.error('[Firestore] Gagal membaca liveStatus:', err?.message)
+            );
+            activeUnsubs.push(unsubLive);
+        }
+
+        return () => {
+            activeUnsubs.forEach(fn => fn());
+        };
+    }, [role, studentStep]);
+
+    // Auto-Flush Antrean Pengiriman Nilai yang Tertunda (Hemat Kuota: jeda otomatis 3 menit jika terkena batas kuota harian)
     useEffect(() => {
         if (!dbLoaded) return undefined;
-        flushPendingExamSubmissions();
+        if (!isQuotaExhaustedRef.current && readPendingSubmissionsQueue().length > 0) {
+            flushPendingExamSubmissions();
+        }
 
         const handleOnlineFlush = () => {
-            flushPendingExamSubmissions();
+            if (!isQuotaExhaustedRef.current) {
+                flushPendingExamSubmissions();
+            }
         };
         window.addEventListener('online', handleOnlineFlush);
         const retryInterval = setInterval(() => {
-            if (readPendingSubmissionsQueue().length > 0) {
-                flushPendingExamSubmissions();
-            }
-        }, 7000);
+            if (readPendingSubmissionsQueue().length === 0) return;
+            flushPendingExamSubmissions();
+        }, isQuotaExhaustedRef.current ? 180000 : 30000);
 
         return () => {
             window.removeEventListener('online', handleOnlineFlush);
             clearInterval(retryInterval);
         };
-    }, [dbLoaded, lastSubmittedRecord?.submissionUid]);
-
-    // Heartbeat Status Live Ujian (setiap 20 detik) agar jika sinyal awal siswa sempat terputus,
-    // status di Pusat Ujian Pengawas otomatis pulih ke "Mengerjakan" dan tidak tertahan "Offline"
-    useEffect(() => {
-        if (role !== 'student' || studentStep !== 'exam' || !currentUser?.id) return undefined;
-        const hbInterval = setInterval(() => {
-            if (examSubmittingGuardRef.current) return;
-            const curItem = liveStatus?.[currentUser.id] || {};
-            if (curItem.locked) return;
-            upsertLiveStatusEntries({
-                [currentUser.id]: {
-                    ...curItem,
-                    status: curItem.cheat && curItem.status === 'Mencontek' ? 'Mencontek' : 'Mengerjakan',
-                    cheat: Boolean(curItem.cheat),
-                    cheatCount: Math.max(examViolationCount, Number(curItem.cheatCount) || 0),
-                    locked: false,
-                    subjectId: currentExamSubject?.id || curItem.subjectId || null,
-                    sessionId: currentExamSubject?.sessionId || curItem.sessionId || null,
-                    startedAt: currentAttemptStartedAtRef.current || curItem.startedAt || Date.now(),
-                    time: Date.now()
-                }
-            });
-        }, 20000);
-
-        return () => clearInterval(hbInterval);
-    }, [role, studentStep, currentUser?.id, currentExamSubject?.id, currentExamSubject?.sessionId, examViolationCount]);
+    }, [dbLoaded, lastSubmittedRecord?.submissionUid, resultSyncErrorType]);
 
     // Sistem Proteksi Ruang Ujian Siswa: Anti-Pindah Aplikasi, Anti-Tombol Kembali HP, Anti-Screenshot, Wake Lock & Sembunyikan Notifikasi
     useEffect(() => {
@@ -2632,7 +2795,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                             sessionId: currentExamSubject?.sessionId || null,
                             time: now
                         }
-                    });
+                    }, { critical: true });
 
                     setExamSecurityWarning(null);
                     setIsExamObscured(false);
@@ -2660,7 +2823,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                         startedAt: currentAttemptStartedAtRef.current || liveStatus?.[currentUser.id]?.startedAt || now,
                         time: now
                     }
-                });
+                }, { critical: true });
             } else {
                 setExamSecurityWarning(prev => ({
                     title: 'Akses Dibatasi Selama Ujian',
@@ -2698,7 +2861,8 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 setIsExamObscured(false);
                 requestExamWakeLock();
                 const prevItem = liveStatus?.[currentUser.id] || {};
-                if (!prevItem.locked && !examSubmittingGuardRef.current) {
+                // Hemat kuota: hanya tulis ulang ke server apabila status sebelumnya adalah 'Mencontek'
+                if (!prevItem.locked && !examSubmittingGuardRef.current && prevItem.status === 'Mencontek') {
                     upsertLiveStatusEntries({
                         [currentUser.id]: {
                             ...prevItem,
@@ -2731,7 +2895,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
             setIsExamObscured(false);
             requestExamWakeLock();
             const prevItem = liveStatus?.[currentUser.id] || {};
-            if (!prevItem.locked && !examSubmittingGuardRef.current) {
+            if (!prevItem.locked && !examSubmittingGuardRef.current && prevItem.status === 'Mencontek') {
                 upsertLiveStatusEntries({
                     [currentUser.id]: {
                         ...prevItem,
@@ -3187,16 +3351,33 @@ export default function App({ defaultLogin = 'student', onBack }) {
         return listTeachers.filter(t => (t.schoolId || masterSchoolId) === sId);
     };
 
+    const getSchoolActiveClassNamesSet = (targetSchoolId) => {
+        const listClasses = Array.isArray(classes) ? classes : [];
+        const schoolClasses = listClasses.filter(c => (c.schoolId || masterSchoolId) === targetSchoolId);
+        return new Set(schoolClasses.map(c => String(c?.name || '').trim()).filter(Boolean));
+    };
+
     const getMyStudents = () => {
         const sId = getActiveSchoolId();
+        const activeClassSet = getSchoolActiveClassNamesSet(sId);
         const listStudents = Array.isArray(students) ? students : [];
-        return listStudents.filter(s => (s.schoolId || masterSchoolId) === sId);
+        return listStudents.filter(s => {
+            if ((s.schoolId || masterSchoolId) !== sId) return false;
+            // Sembunyikan siswa yatim yang berasal dari kelas lama yang sudah dihapus
+            if (activeClassSet.size > 0 && !activeClassSet.has(String(s.class || '').trim())) return false;
+            return true;
+        });
     };
 
     const getMySubjects = () => {
         const sId = getActiveSchoolId();
+        const activeClassSet = getSchoolActiveClassNamesSet(sId);
         const listSubjects = Array.isArray(subjects) ? subjects : [];
-        const schoolSubjects = listSubjects.filter(s => (s.schoolId || masterSchoolId) === sId);
+        const schoolSubjects = listSubjects.filter(s => {
+            if ((s.schoolId || masterSchoolId) !== sId) return false;
+            if (activeClassSet.size > 0 && s.class && !activeClassSet.has(String(s.class || '').trim())) return false;
+            return true;
+        });
         if (role === 'admin') return schoolSubjects;
         if (role === 'guru' && currentUser) {
             const listTeachers = Array.isArray(teachers) ? teachers : [];
@@ -3244,8 +3425,27 @@ export default function App({ defaultLogin = 'student', onBack }) {
 
     const getMyResults = () => {
         const sId = getActiveSchoolId();
+        const activeClassSet = getSchoolActiveClassNamesSet(sId);
+        const activeSchoolStudents = getMyStudents();
+        const activeStudentIds = new Set(activeSchoolStudents.map(st => String(st.id)));
+        const activeStudentClassNames = new Set(
+            activeSchoolStudents.map(st => `${String(st.class || '').trim().toLowerCase()}||${String(st.name || '').trim().toLowerCase()}`)
+        );
+
         const listResults = Array.isArray(results) ? results : [];
-        const schoolResults = listResults.filter(r => (r.schoolId || masterSchoolId) === sId);
+        // Filter ketat: hanya tampilkan hasil dari kelas & akun siswa yang MASIH AKTIF (belum dihapus)
+        const schoolResults = listResults.filter(r => {
+            if ((r.schoolId || masterSchoolId) !== sId) return false;
+            const rCls = String(r.class || '').trim();
+            if (activeClassSet.size > 0 && rCls && !activeClassSet.has(rCls)) return false;
+            if (activeSchoolStudents.length > 0) {
+                const matchById = r.studentId !== undefined && r.studentId !== null && activeStudentIds.has(String(r.studentId));
+                const matchByNameAndCls = activeStudentClassNames.has(`${rCls.toLowerCase()}||${String(r.studentName || '').trim().toLowerCase()}`);
+                if (!matchById && !matchByNameAndCls) return false;
+            }
+            return true;
+        });
+
         if (role === 'admin') return schoolResults;
         if (role === 'guru' && currentUser) {
             const listTeachers = Array.isArray(teachers) ? teachers : [];
@@ -3260,6 +3460,69 @@ export default function App({ defaultLogin = 'student', onBack }) {
             });
         }
         return schoolResults;
+    };
+
+    const countOrphanSchoolRecords = () => {
+        const sId = getActiveSchoolId();
+        const activeClassSet = getSchoolActiveClassNamesSet(sId);
+        if (activeClassSet.size === 0) return 0;
+        const rawSchoolStudents = (Array.isArray(students) ? students : []).filter(s => (s.schoolId || masterSchoolId) === sId);
+        const orphanStudents = rawSchoolStudents.filter(s => !activeClassSet.has(String(s.class || '').trim()));
+        const validStudentIds = new Set(rawSchoolStudents.filter(s => activeClassSet.has(String(s.class || '').trim())).map(s => String(s.id)));
+        const validNameKeys = new Set(rawSchoolStudents.filter(s => activeClassSet.has(String(s.class || '').trim())).map(s => `${String(s.class || '').trim().toLowerCase()}||${String(s.name || '').trim().toLowerCase()}`));
+        const rawSchoolResults = (Array.isArray(results) ? results : []).filter(r => (r.schoolId || masterSchoolId) === sId);
+        const orphanResults = rawSchoolResults.filter(r => {
+            const rCls = String(r.class || '').trim();
+            if (rCls && !activeClassSet.has(rCls)) return true;
+            const byId = r.studentId !== undefined && r.studentId !== null && validStudentIds.has(String(r.studentId));
+            const byName = validNameKeys.has(`${rCls.toLowerCase()}||${String(r.studentName || '').trim().toLowerCase()}`);
+            return !byId && !byName;
+        });
+        return orphanStudents.length + orphanResults.length;
+    };
+
+    const handlePurgeOrphanData = async () => {
+        const sId = getActiveSchoolId();
+        const activeClassSet = getSchoolActiveClassNamesSet(sId);
+        if (activeClassSet.size === 0) return;
+
+        const nextStudents = (Array.isArray(students) ? students : []).filter(s => {
+            if ((s.schoolId || masterSchoolId) !== sId) return true;
+            return activeClassSet.has(String(s.class || '').trim());
+        });
+        const validSchoolStudents = nextStudents.filter(s => (s.schoolId || masterSchoolId) === sId);
+        const validIds = new Set(validSchoolStudents.map(s => String(s.id)));
+        const validNameKeys = new Set(validSchoolStudents.map(s => `${String(s.class || '').trim().toLowerCase()}||${String(s.name || '').trim().toLowerCase()}`));
+
+        const nextSubjects = (Array.isArray(subjects) ? subjects : []).filter(sub => {
+            if ((sub.schoolId || masterSchoolId) !== sId) return true;
+            return !sub.class || activeClassSet.has(String(sub.class || '').trim());
+        });
+
+        setStudents(nextStudents);
+        setSubjects(nextSubjects);
+        const okMain = await updateGlobalState({ students: nextStudents, subjects: nextSubjects });
+        try {
+            await mutateResultsAtomically((serverList) =>
+                serverList.filter(r => {
+                    if ((r.schoolId || masterSchoolId) !== sId) return true;
+                    const rCls = String(r.class || '').trim();
+                    if (rCls && !activeClassSet.has(rCls)) return false;
+                    const byId = r.studentId !== undefined && r.studentId !== null && validIds.has(String(r.studentId));
+                    const byName = validNameKeys.has(`${rCls.toLowerCase()}||${String(r.studentName || '').trim().toLowerCase()}`);
+                    return byId || byName;
+                })
+            );
+            if (okMain) {
+                showToast("Seluruh residu siswa, kelas, & hasil ujian lama yang sudah dihapus berhasil dibersihkan dari server!", "success");
+            }
+        } catch (err) {
+            if (isFirestoreQuotaError(err)) {
+                showToast("Tampilan sudah bersih! Pembersihan fisik di server akan otomatis dapat dijalankan setelah kuota harian Firebase pulih.", "info");
+            } else {
+                showToast("Gagal membersihkan residu di server: " + (err?.message || ''), "error");
+            }
+        }
     };
 
     const loginAsSuperAdmin = (matchedAccount = null) => {
@@ -3466,8 +3729,12 @@ export default function App({ defaultLogin = 'student', onBack }) {
             return;
         }
 
-        // 3. Login Siswa (Berdasarkan NISN di Firestore)
-        const listStudents = Array.isArray(students) ? students : [];
+        // 3. Login Siswa (Berdasarkan NISN di Firestore & hanya untuk kelas yang masih aktif)
+        const listStudents = (Array.isArray(students) ? students : []).filter(st => {
+            const stScId = st.schoolId || masterSchoolId;
+            const clsSet = getSchoolActiveClassNamesSet(stScId);
+            return clsSet.size === 0 || clsSet.has(String(st.class || '').trim());
+        });
         const s = listStudents.find(i => ((i.nisn || i.nis || '').trim() === rawNis) && String(i.password || '').trim() !== '' && (i.password || '').trim() === rawPass);
         if (s) {
             const studentSchoolId = s.schoolId || masterSchoolId;
@@ -3497,7 +3764,11 @@ export default function App({ defaultLogin = 'student', onBack }) {
             showToast("QR Code tidak dikenali sebagai Kartu Peserta e-Quest!", "error");
             return false;
         }
-        const listStudents = Array.isArray(students) ? students : [];
+        const listStudents = (Array.isArray(students) ? students : []).filter(st => {
+            const stScId = st.schoolId || masterSchoolId;
+            const clsSet = getSchoolActiveClassNamesSet(stScId);
+            return clsSet.size === 0 || clsSet.has(String(st.class || '').trim());
+        });
         const listSchools = Array.isArray(schools) ? schools : [];
         const matchedStudent = listStudents.find((st) => {
             const stNisn = String(st.nisn || st.nis || '').trim();
@@ -3607,13 +3878,16 @@ export default function App({ defaultLogin = 'student', onBack }) {
             });
             examSubmittingGuardRef.current = false;
             setResultSyncState('idle');
+            setResultSyncErrorType(null);
             setLastSubmittedRecord(null);
             setExamAnswers({});
             setCurrentQIndex(0);
             setExamTimeLeft(durationMins * 60);
             const enterTs = Date.now();
             currentAttemptStartedAtRef.current = enterTs;
-            upsertLiveStatusEntries({
+            // Hemat kuota: cukup perbarui state lokal saat di biodata, tulis ke server saat benar-benar klik MULAI KERJAKAN
+            setLiveStatus(prev => ({
+                ...prev,
                 [currentUser.id]: {
                     status: 'Siap Mengerjakan',
                     cheat: false,
@@ -3624,7 +3898,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                     startedAt: enterTs,
                     time: enterTs
                 }
-            });
+            }));
             showToast(`Token Valid! Durasi ujian: ${durationMins} menit.`, "success");
             setStudentStep('biodata');
         } else { showToast("Token tidak ditemukan / tidak aktif!", "error"); }
@@ -3727,15 +4001,24 @@ export default function App({ defaultLogin = 'student', onBack }) {
         releaseExamWakeLock();
         exitExamFullscreen();
 
-        // 2. Kirim secara atomik ke server Firestore (dengan retry otomatis jika koneksi sekolah sedang padat/lambat)
+        // 2. Kirim secara atomik ke server Firestore
         try {
             await commitResultRecordToServer(resultRecord);
             setResultSyncState('synced');
+            setResultSyncErrorType(null);
             showToast("Ujian Selesai. Nilai resmi berhasil tersimpan di server!", "success");
         } catch (err) {
-            console.error("Pengiriman awal nilai tertunda, mengaktifkan pengirim ulang otomatis:", err);
+            console.error("Pengiriman awal nilai tertunda:", err);
+            const quotaHit = isFirestoreQuotaError(err);
+            if (quotaHit) {
+                isQuotaExhaustedRef.current = true;
+                setResultSyncErrorType('quota');
+                showToast("Kuota tulis harian server penuh. Nilai Anda SUDAH AMAN terkunci di perangkat & dapat diunduh sebagai Bukti Nilai!", "info");
+            } else {
+                setResultSyncErrorType('network');
+                showToast("Jaringan sedang lambat. Nilai Anda aman dikunci dan sedang dikirim otomatis ke server!", "info");
+            }
             setResultSyncState('retrying');
-            showToast("Jaringan sedang lambat. Nilai Anda aman dikunci dan sedang dikirim otomatis ke server!", "info");
         }
     };
     examFinishHandlerRef.current = handleStudentFinish;
@@ -4227,9 +4510,76 @@ export default function App({ defaultLogin = 'student', onBack }) {
     const confirmDelete = () => {
         const { type, id } = deleteConfig;
         if (type === 'teacher') setTeachers(p => { const next = p.filter(i => i.id !== id); updateGlobalState({ teachers: next }); return next; });
-        if (type === 'student') setStudents(p => { const next = p.filter(i => i.id !== id); updateGlobalState({ students: next }); return next; });
-        if (type === 'class') setClasses(p => { const next = p.filter(i => i.id !== id); updateGlobalState({ classes: next }); return next; });
-        if (type === 'subject') setSubjects(p => { const next = p.filter(i => i.id !== id); updateGlobalState({ subjects: next }); return next; });
+        if (type === 'student') {
+            const targetSt = (Array.isArray(students) ? students : []).find(i => String(i.id) === String(id));
+            setStudents(p => { const next = p.filter(i => String(i.id) !== String(id)); updateGlobalState({ students: next }); return next; });
+            // Cascade Delete: bersihkan pula seluruh riwayat nilai & liveStatus siswa yang dihapus agar tidak muncul lagi saat Live Ujian
+            setResults(p => p.filter(r => String(r.studentId) !== String(id) && !(targetSt && r.class === targetSt.class && r.studentName === targetSt.name)));
+            mutateResultsAtomically((serverList) =>
+                serverList.filter(r => String(r.studentId) !== String(id) && !(targetSt && r.class === targetSt.class && r.studentName === targetSt.name))
+            ).catch(() => { });
+            removeLiveStatusEntry(id);
+        }
+        if (type === 'class') {
+            const targetCls = (Array.isArray(classes) ? classes : []).find(i => String(i.id) === String(id));
+            const clsName = String(targetCls?.name || '').trim();
+            const clsSchoolId = targetCls?.schoolId || getActiveSchoolId();
+            const removedStudentIds = (Array.isArray(students) ? students : [])
+                .filter(st => (st.schoolId || masterSchoolId) === clsSchoolId && String(st.class || '').trim() === clsName)
+                .map(st => String(st.id));
+            const removedSubjectIds = new Set(
+                (Array.isArray(subjects) ? subjects : [])
+                    .filter(sub => (sub.schoolId || masterSchoolId) === clsSchoolId && String(sub.class || '').trim() === clsName)
+                    .map(sub => String(sub.id))
+            );
+
+            const nextClasses = (Array.isArray(classes) ? classes : []).filter(i => String(i.id) !== String(id));
+            const nextStudents = clsName
+                ? (Array.isArray(students) ? students : []).filter(st => !((st.schoolId || masterSchoolId) === clsSchoolId && String(st.class || '').trim() === clsName))
+                : students;
+            const nextSubjects = clsName
+                ? (Array.isArray(subjects) ? subjects : []).filter(sub => !((sub.schoolId || masterSchoolId) === clsSchoolId && String(sub.class || '').trim() === clsName))
+                : subjects;
+            const nextQuestions = removedSubjectIds.size > 0
+                ? (Array.isArray(questions) ? questions : []).filter(q => !removedSubjectIds.has(String(q.subjectId)))
+                : questions;
+            const nextActiveExams = removedSubjectIds.size > 0
+                ? (Array.isArray(activeExams) ? activeExams : []).filter(ex => !removedSubjectIds.has(String(ex.subjectId)))
+                : activeExams;
+
+            setClasses(nextClasses);
+            setStudents(nextStudents);
+            setSubjects(nextSubjects);
+            setQuestions(nextQuestions);
+            setActiveExams(nextActiveExams);
+            updateGlobalState({
+                classes: nextClasses,
+                students: nextStudents,
+                subjects: nextSubjects,
+                questions: nextQuestions,
+                activeExams: nextActiveExams
+            });
+
+            if (clsName) {
+                setResults(p => p.filter(r => !((r.schoolId || masterSchoolId) === clsSchoolId && String(r.class || '').trim() === clsName)));
+                mutateResultsAtomically((serverList) =>
+                    serverList.filter(r => !((r.schoolId || masterSchoolId) === clsSchoolId && String(r.class || '').trim() === clsName))
+                ).catch(() => { });
+            }
+            removedStudentIds.forEach(sid => removeLiveStatusEntry(sid));
+        }
+        if (type === 'subject') {
+            const targetSubKey = String(id);
+            const nextSubs = (Array.isArray(subjects) ? subjects : []).filter(i => String(i.id) !== targetSubKey);
+            const nextQs = (Array.isArray(questions) ? questions : []).filter(q => String(q.subjectId) !== targetSubKey);
+            const nextActive = (Array.isArray(activeExams) ? activeExams : []).filter(ex => String(ex.subjectId) !== targetSubKey);
+            setSubjects(nextSubs);
+            setQuestions(nextQs);
+            setActiveExams(nextActive);
+            updateGlobalState({ subjects: nextSubs, questions: nextQs, activeExams: nextActive });
+            setResults(p => p.filter(r => String(r.subjectId) !== targetSubKey));
+            mutateResultsAtomically((serverList) => serverList.filter(r => String(r.subjectId) !== targetSubKey)).catch(() => { });
+        }
         if (type === 'school') {
             const targetSchool = (Array.isArray(schools) ? schools : []).find(s => s.id === id);
             if (targetSchool?.isMaster || (masterSchoolId && id === masterSchoolId)) {
@@ -4419,7 +4769,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
                 startedAt: nowTs,
                 time: nowTs
             }
-        });
+        }, { critical: true });
         showToast(`Akses ujian "${studentObj.name}" berhasil di-reset! Siswa dapat masuk kembali menggunakan token aktif.`, "success");
     };
 
@@ -4445,7 +4795,7 @@ export default function App({ defaultLogin = 'student', onBack }) {
         });
         const resetCount = Object.keys(patchEntries).length;
         if (resetCount > 0) {
-            upsertLiveStatusEntries(patchEntries);
+            upsertLiveStatusEntries(patchEntries, { critical: true });
             showToast(`Berhasil me-reset ${resetCount} peserta pada kelas ini!`, "success");
         }
     };
@@ -5464,6 +5814,38 @@ Aturan Penting:
                     <div>
                         <div className="mb-4">
                             <PwaInstallPrompt variant="card" />
+
+                            {pendingQueueCount > 0 && (
+                                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-left space-y-2.5">
+                                    <p className="text-xs font-extrabold flex items-center gap-1.5 text-amber-900">
+                                        <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+                                        <span>{pendingQueueCount} Nilai Ujian Tersimpan Aman di Perangkat Ini</span>
+                                    </p>
+                                    <p className="text-[11px] leading-relaxed text-amber-800">
+                                        Nilai ujian Anda sebelumnya belum masuk ke server karena kuota server penuh atau sinyal terputus. Anda dapat mengunduh Bukti Nilai resmi atau mencoba kirim ulang:
+                                    </p>
+                                    <div className="grid grid-cols-1 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => downloadPendingSubmissionsBackup()}
+                                            className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                                        >
+                                            <Download size={14} /> Unduh Bukti Nilai Resmi (.JSON)
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={async () => {
+                                                const ok = await flushPendingExamSubmissions();
+                                                if (ok) showToast("Seluruh nilai tertunda berhasil masuk ke server!", "success");
+                                                else showToast(isQuotaExhaustedRef.current ? "Kuota tulis harian server Firebase masih penuh. Gunakan tombol Unduh Bukti Nilai (.JSON) untuk diserahkan ke Guru." : "Masih menunggu koneksi ke server...", "error");
+                                            }}
+                                            className="w-full py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                                        >
+                                            <RefreshCw size={13} /> Coba Kirim ke Server Sekarang
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         {/* TOMBOL CEPAT SCAN QR CODE KARTU PESERTA */}
@@ -5804,6 +6186,38 @@ Aturan Penting:
 
                             <PwaInstallPrompt variant="card" />
 
+                            {pendingQueueCount > 0 && (
+                                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-left space-y-2.5">
+                                    <p className="text-xs font-extrabold flex items-center gap-1.5 text-amber-900">
+                                        <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+                                        <span>{pendingQueueCount} Nilai Ujian Tersimpan Aman di Perangkat Ini</span>
+                                    </p>
+                                    <p className="text-[11px] leading-relaxed text-amber-800">
+                                        Nilai ujian Anda sebelumnya belum masuk ke server karena kuota server penuh atau sinyal terputus. Anda dapat mengunduh Bukti Nilai resmi atau mencoba kirim ulang:
+                                    </p>
+                                    <div className="grid grid-cols-1 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => downloadPendingSubmissionsBackup()}
+                                            className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                                        >
+                                            <Download size={14} /> Unduh Bukti Nilai Resmi (.JSON)
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={async () => {
+                                                const ok = await flushPendingExamSubmissions();
+                                                if (ok) showToast("Seluruh nilai tertunda berhasil masuk ke server!", "success");
+                                                else showToast(isQuotaExhaustedRef.current ? "Kuota tulis harian server Firebase masih penuh. Gunakan tombol Unduh Bukti Nilai (.JSON) untuk diserahkan ke Guru." : "Masih menunggu koneksi ke server...", "error");
+                                            }}
+                                            className="w-full py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                                        >
+                                            <RefreshCw size={13} /> Coba Kirim ke Server Sekarang
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
                             <input
                                 name="token"
                                 required
@@ -5924,7 +6338,7 @@ Aturan Penting:
                                             startedAt: nowTs,
                                             time: nowTs
                                         }
-                                    });
+                                    }, { critical: true });
                                 }} className="w-full bg-indigo-600 text-white py-3.5 rounded-2xl font-bold text-sm hover:bg-indigo-700 shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all">
                                     <Maximize2 size={16} />
                                     <span>MULAI KERJAKAN (LAYAR PENUH)</span>
@@ -6533,24 +6947,41 @@ Aturan Penting:
                                 <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 space-y-2.5 text-left">
                                     <div className="flex items-start gap-2 text-xs font-bold leading-relaxed">
                                         <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
-                                        <span>Koneksi internet sempat terputus. Nilai Anda sudah aman tersimpan di perangkat dan sedang dikirim otomatis ke server.</span>
+                                        <span>
+                                            {resultSyncErrorType === 'quota'
+                                                ? 'Kuota tulis harian server gratis (Firebase) sedang penuh hari ini. Tenang! Nilai & seluruh jawaban Anda SUDAH TERKUNCI AMAN di perangkat ini.'
+                                                : 'Pengiriman ke server belum berhasil. Nilai & jawaban Anda sudah aman tersimpan di perangkat ini.'}
+                                        </span>
                                     </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => downloadPendingSubmissionsBackup(lastSubmittedRecord)}
+                                        className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                                    >
+                                        <Download size={14} /> Unduh Bukti Nilai &amp; Jawaban (.JSON)
+                                    </button>
                                     <button
                                         type="button"
                                         onClick={async () => {
                                             setResultSyncState('syncing');
-                                            await flushPendingExamSubmissions();
-                                            if (readPendingSubmissionsQueue().length === 0) {
+                                            const ok = await flushPendingExamSubmissions();
+                                            if (ok && readPendingSubmissionsQueue().length === 0) {
                                                 setResultSyncState('synced');
+                                                setResultSyncErrorType(null);
                                                 showToast("Nilai berhasil terkirim & tersimpan di server!", "success");
                                             } else {
                                                 setResultSyncState('retrying');
-                                                showToast("Masih menunggu koneksi internet stabil...", "error");
+                                                showToast(
+                                                    isQuotaExhaustedRef.current
+                                                        ? "Kuota tulis harian server Firebase masih penuh. Silakan klik 'Unduh Bukti Nilai (.JSON)' dan kirim ke Guru/Pengawas!"
+                                                        : "Pengiriman ke server belum berhasil, silakan coba lagi atau unduh Bukti Nilai (.JSON).",
+                                                    "error"
+                                                );
                                             }
                                         }}
                                         className="w-full py-2.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                                     >
-                                        <RefreshCw size={14} /> Kirim Ulang Nilai ke Server Sekarang
+                                        <RefreshCw size={14} /> Coba Kirim Ulang ke Server
                                     </button>
                                 </div>
                             ) : (
@@ -9474,6 +9905,21 @@ Aturan Penting:
                                     <div className="relative flex-1"><BookOpen className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><select className="w-full pl-10 pr-4 py-2.5 border border-slate-200 focus:border-indigo-400 rounded-xl text-sm bg-white outline-none font-semibold text-slate-700 shadow-sm" value={analysisFilterSubject} onChange={e => setAnalysisFilterSubject(e.target.value)}><option value="">Seluruh Mata Pelajaran</option>{getMySubjects().map(s => <option key={s.id} value={s.name}>{s.name} ({s.class})</option>)}</select></div>
                                 </div>
                                 <div className="flex flex-wrap gap-2">
+                                    <label className="flex-1 sm:flex-none justify-center bg-amber-50 border border-amber-300 text-amber-900 px-3.5 py-2.5 rounded-xl flex gap-1.5 items-center hover:bg-amber-100 font-extrabold text-xs shadow-sm transition-colors cursor-pointer" title="Impor berkas Bukti Nilai (.JSON) yang diunduh dari HP siswa jika server penuh/offline">
+                                        <Upload size={15} className="text-amber-700" />
+                                        <span>Impor Bukti Nilai (.JSON)</span>
+                                        <input type="file" accept=".json,application/json" multiple className="hidden" onChange={handleImportResultBackupFiles} />
+                                    </label>
+                                    {countOrphanSchoolRecords() > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={handlePurgeOrphanData}
+                                            className="flex-1 sm:flex-none justify-center bg-rose-50 border border-rose-200 text-rose-700 px-3.5 py-2.5 rounded-xl flex gap-1.5 items-center hover:bg-rose-100 font-bold text-xs shadow-sm transition-colors cursor-pointer"
+                                            title="Bersihkan permanen residu data siswa/kelas lama yang sudah dihapus"
+                                        >
+                                            <Trash2 size={14} /> Bersihkan Residu ({countOrphanSchoolRecords()})
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={handlePrintResults}
@@ -10047,10 +10493,10 @@ Aturan Penting:
                                                                                             onClick={() => handleResetLiveStudent(st, sub)}
                                                                                             title="Reset pelanggaran & buka kunci akses ujian peserta ini"
                                                                                             className={`px-2.5 py-1 rounded-md text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition-all active:scale-95 ${isLocked
-                                                                                                    ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-xs animate-pulse'
-                                                                                                    : cheatCount > 0
-                                                                                                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
-                                                                                                        : 'bg-white hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 border border-slate-200'
+                                                                                                ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-xs animate-pulse'
+                                                                                                : cheatCount > 0
+                                                                                                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                                                                                                    : 'bg-white hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 border border-slate-200'
                                                                                                 }`}
                                                                                         >
                                                                                             <RefreshCw size={11} />
@@ -12047,8 +12493,8 @@ Aturan Penting:
                                                                         });
                                                                     }}
                                                                     className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer ${active
-                                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                                                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300'
+                                                                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300'
                                                                         }`}
                                                                 >
                                                                     {optBtn.label}
